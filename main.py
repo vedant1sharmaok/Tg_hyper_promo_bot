@@ -56,36 +56,17 @@ async def scheduler_loop():
         await asyncio.sleep(60)
 
 # === POLLING FUNCTION ===
-async def start_polling():
-    # Only start polling if not already started
-    if not dp.is_polling():
-        await dp.start_polling(bot)
+app = FastAPI()
 
-# === FASTAPI STARTUP HOOK ===
+@app.get("/")
+def home():
+    return {"status": "bot running"}
+
 @app.on_event("startup")
 async def on_startup():
-    # Set bot commands
     await set_bot_commands(bot)
-
-    # Start scheduler loop (runs independently)
-    asyncio.create_task(scheduler_loop())
-
-    # Start polling in a separate task
     asyncio.create_task(start_polling())
 
-# === SCRIPT ENTRYPOINT (for local/testing) ===
-if __name__ == "__main__":
-    # Run FastAPI app and Aiogram polling in separate tasks
-    import uvicorn
-    from fastapi import FastAPI
-
-    async def run():
-        # Run FastAPI app
-        uvicorn_proc = asyncio.create_subprocess_exec("uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8080")
-        await asyncio.gather(
-            uvicorn_proc,
-            start_polling()  # Run Aiogram polling loop
-        )
-
-    asyncio.run(run())
-        
+async def start_polling():
+    await dp.start_polling()
+              
