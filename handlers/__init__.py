@@ -1,1 +1,1 @@
-from .handlers import register_handlers
+from .user import register_handlers
