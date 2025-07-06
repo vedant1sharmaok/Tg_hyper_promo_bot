@@ -1,4 +1,5 @@
 import asyncio
+from datetime import datetime
 from fastapi import FastAPI
 from aiogram import Bot, Dispatcher
 from aiogram.enums import ParseMode
@@ -14,7 +15,7 @@ from scheduler import daily_report
 
 # === GLOBAL BOT & DISPATCHER ===
 bot = Bot(token=BOT_TOKEN, parse_mode=ParseMode.HTML)
-dp = Dispatcher(storage=MemoryStorage())
+dp = Dispatcher(bot, storage=MemoryStorage())  # Pass bot instance to Dispatcher
 
 # === REGISTER ALL ROUTERS ON GLOBAL DISPATCHER ===
 register_user_handlers(dp)
@@ -56,17 +57,28 @@ async def scheduler_loop():
         await asyncio.sleep(60)
 
 # === POLLING FUNCTION ===
-app = FastAPI()
+async def start_polling():
+    await dp.start_polling(bot)  # Start polling with the correct bot instance
 
 @app.get("/")
 def home():
     return {"status": "bot running"}
 
+# === FASTAPI STARTUP HOOK ===
 @app.on_event("startup")
 async def on_startup():
     await set_bot_commands(bot)
-    asyncio.create_task(start_polling())
+    asyncio.create_task(start_polling())  # Start polling after FastAPI startup
 
-async def start_polling():
-    await dp.start_polling()
-              
+# === SCRIPT ENTRYPOINT (for local/testing) ===
+if __name__ == "__main__":
+    import uvicorn
+
+    async def run():
+        uvicorn_proc = asyncio.create_subprocess_exec("uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8080")
+        await asyncio.gather(
+            uvicorn_proc,
+            start_polling()  # Run Aiogram polling loop
+        )
+
+    asyncio.run(run())
