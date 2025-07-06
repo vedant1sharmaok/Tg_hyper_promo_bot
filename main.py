@@ -1,11 +1,9 @@
 import asyncio
-from datetime import datetime
 from fastapi import FastAPI
 from aiogram import Bot, Dispatcher
 from aiogram.enums import ParseMode
 from aiogram.fsm.storage.memory import MemoryStorage
 from aiogram.types import BotCommand
-
 from config import BOT_TOKEN
 from handlers.user import register_user_handlers
 from handlers.admin import register_admin_handlers
@@ -68,12 +66,14 @@ def home():
 @app.on_event("startup")
 async def on_startup():
     await set_bot_commands(bot)
-    asyncio.create_task(start_polling())  # Start polling after FastAPI startup
+    # Initialize polling properly after FastAPI startup
+    asyncio.create_task(start_polling())  # Use create_task to handle polling concurrently
 
 # === SCRIPT ENTRYPOINT (for local/testing) ===
 if __name__ == "__main__":
     import uvicorn
 
+    # Run FastAPI and the polling loop concurrently using asyncio
     async def run():
         uvicorn_proc = asyncio.create_subprocess_exec("uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8080")
         await asyncio.gather(
@@ -82,4 +82,4 @@ if __name__ == "__main__":
         )
 
     asyncio.run(run())
-        
+    
