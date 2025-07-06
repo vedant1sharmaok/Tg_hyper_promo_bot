@@ -1,5 +1,4 @@
 import asyncio
-from datetime import datetime
 from fastapi import FastAPI
 from aiogram import Bot, Dispatcher
 from aiogram.enums import ParseMode
@@ -58,7 +57,9 @@ async def scheduler_loop():
 
 # === POLLING FUNCTION ===
 async def start_polling():
-    await dp.start_polling(bot)
+    # Only start polling if not already started
+    if not dp.is_polling():
+        await dp.start_polling(bot)
 
 # === FASTAPI STARTUP HOOK ===
 @app.on_event("startup")
@@ -77,7 +78,6 @@ if __name__ == "__main__":
     # Run FastAPI app and Aiogram polling in separate tasks
     import uvicorn
     from fastapi import FastAPI
-    from aiogram import Dispatcher
 
     async def run():
         # Run FastAPI app
