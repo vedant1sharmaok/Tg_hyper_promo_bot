@@ -15,7 +15,7 @@ from scheduler import daily_report
 
 # === GLOBAL BOT & DISPATCHER ===
 bot = Bot(token=BOT_TOKEN, parse_mode=ParseMode.HTML)
-dp = Dispatcher(bot, storage=MemoryStorage())  # Pass bot instance to Dispatcher
+dp = Dispatcher(bot=bot, storage=MemoryStorage())  # Pass bot as a keyword argument
 
 # === REGISTER ALL ROUTERS ON GLOBAL DISPATCHER ===
 register_user_handlers(dp)
@@ -58,7 +58,7 @@ async def scheduler_loop():
 
 # === POLLING FUNCTION ===
 async def start_polling():
-    await dp.start_polling(bot)  # Start polling with the correct bot instance
+    await dp.start_polling()  # Start polling with the correct bot instance
 
 @app.get("/")
 def home():
@@ -82,3 +82,4 @@ if __name__ == "__main__":
         )
 
     asyncio.run(run())
+        
