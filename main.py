@@ -15,7 +15,7 @@ from scheduler import daily_report
 
 # Bot and Dispatcher setup
 bot = Bot(token=BOT_TOKEN, parse_mode=ParseMode.HTML)
-dp = Dispatcher(bot, storage=MemoryStorage())
+dp = Dispatcher(bot=bot, storage=MemoryStorage())
 
 # Register handlers and include routers
 register_user_handlers(dp)
