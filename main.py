@@ -18,7 +18,8 @@ if not BOT_TOKEN:
 
 # Bot and Dispatcher setup
 bot = Bot(token=BOT_TOKEN, parse_mode=ParseMode.HTML)
-dp = Dispatcher(bot, storage=MemoryStorage())
+dp = Dispatcher(storage=MemoryStorage())  # Initialize dispatcher without the bot instance
+dp.bot = bot  # Assign the bot instance to the dispatcher
 
 # Import the necessary handlers for the bot
 from handlers.user import register_user_handlers
@@ -93,4 +94,3 @@ if __name__ == "__main__":
         uvicorn.run(app, host="0.0.0.0", port=8080)
     except Exception as e:
         logging.error(f"Error running the server: {e}")
-            
