@@ -80,7 +80,7 @@ async def on_startup():
 
         # Start polling
         logging.info("Bot is starting polling...")
-        asyncio.create_task(dp.start_polling())
+        await dp.start_polling(bot)
     except Exception as e:
         logging.error(f"Error during startup: {e}")
 
