@@ -73,6 +73,9 @@ async def scheduler_loop():
 @app.on_event("startup")
 async def on_startup():
     try:
+        # Delete any existing webhook before starting polling
+        await bot.delete_webhook()
+
         # Setting bot commands on startup
         await set_bot_commands(bot)
 
@@ -84,6 +87,7 @@ async def on_startup():
         await dp.start_polling(bot)
     except Exception as e:
         logging.error(f"Error during startup: {e}")
+
 
 # Main entry point
 if __name__ == "__main__":
