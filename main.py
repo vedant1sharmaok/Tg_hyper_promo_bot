@@ -139,3 +139,6 @@ if __name__ == "__main__":
     except Exception as e:
         logger.critical(f"Application failed: {e}")
         sys.exit(1)
+        
+if __name__ == "__main__":
+    run()
