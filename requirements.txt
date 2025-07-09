@@ -7,3 +7,4 @@ pytz
 fastapi
 uvicorn
 python-dotenv
+filelock>=3.0.0
