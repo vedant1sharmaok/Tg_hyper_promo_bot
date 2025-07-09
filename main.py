@@ -1,13 +1,18 @@
 import logging
 import asyncio
+import os
+import sys
+import filelock
 from fastapi import FastAPI
-from aiogram import Bot, Dispatcher
+from aiogram import Bot, Dispatcher, types
 from aiogram.types import BotCommand
 from aiogram.fsm.storage.memory import MemoryStorage
 from aiogram.enums import ParseMode
-import os
-import sys
 from contextlib import asynccontextmanager
+from dotenv import load_dotenv
+
+# Load environment variables
+load_dotenv()
 
 # Configure logging
 logging.basicConfig(
@@ -16,20 +21,15 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
-# Load environment variables
-from dotenv import load_dotenv
-load_dotenv()
-
-# Retrieve bot token
+# Initialize bot with lock mechanism
 BOT_TOKEN = os.getenv("BOT_TOKEN")
 if not BOT_TOKEN:
     raise ValueError("BOT_TOKEN is missing in .env file.")
 
-# Initialize bot and dispatcher
 bot = Bot(token=BOT_TOKEN, parse_mode=ParseMode.HTML)
 dp = Dispatcher(storage=MemoryStorage())
 
-# Import handlers
+# Import handlers (keep your original imports)
 from handlers.user import register_user_handlers
 from handlers.admin import register_admin_handlers
 from handlers import (
@@ -39,7 +39,7 @@ from handlers import (
 from api import api_router
 from scheduler import daily_report
 
-# Register all handlers
+# Register all handlers (keep your original registrations)
 register_user_handlers(dp)
 register_admin_handlers(dp)
 dp.include_router(account.router)
@@ -51,28 +51,38 @@ dp.include_router(admin_panel.router)
 dp.include_router(import_export.router)
 dp.include_router(session_backup.router)
 
-# FastAPI app with lifespan management
+# Lock file to prevent multiple instances
+BOT_LOCK_FILE = "/tmp/bot.lock"
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """Manage startup and shutdown events"""
+    """Managed startup/shutdown with instance locking"""
+    lock = filelock.FileLock(BOT_LOCK_FILE, timeout=0)
+    
     try:
-        # Set bot commands
+        # Try to acquire lock (will fail if another instance is running)
+        lock.acquire()
+        logger.info("Acquired bot instance lock")
+        
+        # Initialize bot
+        await bot.delete_webhook(drop_pending_updates=True)
         await set_bot_commands(bot)
         
-        # Start scheduler
+        # Start background tasks
+        asyncio.create_task(run_polling())
         asyncio.create_task(scheduler_loop())
         
-        # Start bot polling in background
-        asyncio.create_task(run_polling())
-        
-        logger.info("Application startup complete")
         yield
-    except Exception as e:
-        logger.error(f"Startup error: {e}")
-        raise
+        
+    except filelock.Timeout:
+        logger.warning("Another bot instance is already running - skipping polling")
+        yield
     finally:
-        logger.info("Shutting down...")
-        await bot.session.close()
+        try:
+            lock.release()
+            logger.info("Released bot instance lock")
+        except:
+            pass
 
 app = FastAPI(lifespan=lifespan)
 app.include_router(api_router, prefix="/api")
@@ -106,27 +116,26 @@ async def scheduler_loop():
             await asyncio.sleep(60)
 
 async def run_polling():
-    """Run bot polling with proper error handling"""
-    try:
-        await bot.delete_webhook(drop_pending_updates=True)
-        logger.info("Starting bot polling...")
-        await dp.start_polling(bot)
-    except Exception as e:
-        logger.error(f"Polling error: {e}")
-        # Implement restart logic with backoff if needed
-        await asyncio.sleep(5)
-        asyncio.create_task(run_polling())
+    """Dedicated polling function with error recovery"""
+    while True:
+        try:
+            logger.info("Starting bot polling...")
+            await dp.start_polling(bot, allowed_updates=dp.resolve_used_update_types())
+        except Exception as e:
+            logger.error(f"Polling error: {e}")
+            await asyncio.sleep(5)  # Backoff before retry
 
 if __name__ == "__main__":
     try:
         import uvicorn
         uvicorn.run(
-            app, 
-            host="0.0.0.0", 
+            app,
+            host="0.0.0.0",
             port=8080,
-            reload=False,  # Disable reload to prevent multiple instances
-            workers=1      # Ensure only one worker process
+            workers=1,
+            reload=False,
+            log_config=None
         )
     except Exception as e:
-        logger.error(f"Application failed: {e}")
+        logger.critical(f"Application failed: {e}")
         sys.exit(1)
