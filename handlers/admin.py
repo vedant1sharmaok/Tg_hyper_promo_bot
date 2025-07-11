@@ -1,12 +1,12 @@
 from aiogram import Router, types
 from aiogram.filters import Command
-from config import ADMINS_ID
+from config import ADMINS
 
 router = Router()
 
 @router.message(Command("admin"))
 async def admin_panel(msg: types.Message):
-    if msg.from_user.id not in ADMINS_ID:
+    if msg.from_user.id not in ADMINS:
         return await msg.answer("🚫 You are not an admin.")
     await msg.answer("🛠 Admin panel loaded. More tools coming soon.")
 
