@@ -1,7 +1,7 @@
 from motor.motor_asyncio import AsyncIOMotorClient
-from config import MONGO_URI
+from config import MONGODB_URI
 
-mongo_client = AsyncIOMotorClient(MONGO_URI)
+mongo_client = AsyncIOMotorClient(MONGODB_URI)
 db = mongo_client.tgPromoDB
 
 users_col = db.users
