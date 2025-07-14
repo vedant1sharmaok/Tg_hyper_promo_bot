@@ -2,7 +2,7 @@ from aiogram import Router, types, F
 from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import StatesGroup, State
-from api.clients.telethon_client import login_with_otp
+from api.clients.telethon_client import login_with_otp, send_otp_request
 from services.accounts import save_account, get_user_accounts
 
 router = Router()
@@ -20,15 +20,21 @@ class LoginState(StatesGroup):
 
 @router.message(Command("add_account"))
 async def start_login(msg: types.Message, state: FSMContext):
-    await msg.answer("📱 Enter your phone number (with country code):")
+    await msg.answer("📱 Enter your phone number (with country code, e.g., +1234567890):")
     await state.set_state(LoginState.waiting_for_phone)
 
 @router.message(LoginState.waiting_for_phone)
 async def get_phone(msg: types.Message, state: FSMContext):
     phone = msg.text.strip()
-    await state.update_data(phone=phone)
-    await msg.answer("📩 Telegram should send you an OTP code. Please enter it here:")
-    await state.set_state(LoginState.waiting_for_otp)
+    try:
+        # First send OTP request to Telegram
+        await send_otp_request(phone)
+        await state.update_data(phone=phone)
+        await msg.answer("📩 OTP code sent to your Telegram account. Please enter it here:")
+        await state.set_state(LoginState.waiting_for_otp)
+    except Exception as e:
+        await msg.answer(f"❌ Failed to send OTP: {str(e)}")
+        await state.clear()
 
 @router.message(LoginState.waiting_for_otp)
 async def get_otp(msg: types.Message, state: FSMContext):
@@ -37,7 +43,7 @@ async def get_otp(msg: types.Message, state: FSMContext):
     data = await state.get_data()
     
     try:
-        # Try to login with just OTP first
+        # Try to login with OTP
         session_str, user = await login_with_otp(
             data['phone'],
             lambda: data['otp'],  # OTP provider
