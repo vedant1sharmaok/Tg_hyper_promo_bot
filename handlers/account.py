@@ -1,11 +1,19 @@
 from aiogram import Router, types, F
+from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import StatesGroup, State
-from app.clients.telethon_client import login_with_otp
-from app.services.accounts import save_account, get_user_accounts
+from api.clients.telethon_client import login_with_otp
+from services.accounts import save_account, get_user_accounts
 
 router = Router()
 
+class AccountStates(StatesGroup):
+    # Define the states for the account FSM process
+    waiting_for_session = State()
+    waiting_for_proxy = State()
+    waiting_for_verification = State()
+    active = State()
+    
 class LoginState(StatesGroup):
     waiting_for_phone = State()
     waiting_for_otp = State()
@@ -13,7 +21,7 @@ class LoginState(StatesGroup):
 
 user_login_data = {}
 
-@router.message(commands="add_account")
+@router.message(Command("add_account"))
 async def start_login(msg: types.Message, state: FSMContext):
     await msg.answer("📱 Enter your phone number (with country code):")
     await state.set_state(LoginState.waiting_for_phone)
@@ -42,14 +50,14 @@ async def get_phone(msg: types.Message, state: FSMContext):
     finally:
         await state.clear()
 
-@router.message(commands="my_accounts")
+@router.message(Command("my_accounts"))
 async def show_accounts(msg: types.Message):
     accounts = await get_user_accounts(msg.from_user.id)
     if not accounts:
         return await msg.answer("📭 No accounts linked yet.")
     text = "\n".join([f"📱 {a['phone']} | @{a.get('username', 'unknown')}" for a in accounts])
     await msg.answer(f"🔐 Your Accounts:\n{text}")
-@router.message(commands="add_account")
+@router.message(Command("add_account"))
 async def add_account_cmd(msg: types.Message, state: FSMContext):
     await state.set_state(AccountStates.waiting_for_session)
     await msg.answer("📱 Send your Telethon session string:")
@@ -89,3 +97,5 @@ async def proxy_step(msg: types.Message, state: FSMContext):
     await msg.answer("✅ Account added successfully with proxy!" if proxy else "✅ Account added without proxy.")
     await state.clear()
         
+__all__ = ["router"]
+                    
