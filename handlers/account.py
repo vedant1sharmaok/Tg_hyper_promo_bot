@@ -36,7 +36,9 @@ async def get_phone(msg: types.Message, state: FSMContext):
 
     # Send OTP request to the user
     await msg.answer("📩 Enter the OTP sent to your Telegram:")
-    await state.set_state(LoginState.waiting_for_otp)  # Now, wait for the OTP input after the message is sent
+
+    # Use FSMContext to wait for OTP input
+    await state.set_state(LoginState.waiting_for_otp)
 
 @router.message(LoginState.waiting_for_otp)
 async def get_otp(msg: types.Message, state: FSMContext):
@@ -52,7 +54,7 @@ async def get_otp(msg: types.Message, state: FSMContext):
     # Define the 2FA password input function
     async def pass_input():
         await msg.answer("🔐 Enter your 2FA password:")
-        pass_msg = await state.bot.wait_for(types.Message, lambda m: m.from_user.id == msg.from_user.id)
+        pass_msg = await state.wait_for_message()
         return pass_msg.text.strip()
 
     try:
@@ -129,3 +131,4 @@ async def proxy_step(msg: types.Message, state: FSMContext):
     await state.clear()
 
 __all__ = ["router"]
+            
