@@ -1,5 +1,5 @@
 import logging
-from aiogram import Router, types, F
+from aiogram import Router, types
 from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import StatesGroup, State
@@ -8,16 +8,20 @@ from services.accounts import save_account, get_user_accounts
 
 router = Router()
 
-# Initialize logging
+# Set up logger
 logger = logging.getLogger(__name__)
 
-# Define states for account login
+class AccountStates(StatesGroup):
+    waiting_for_session = State()
+    waiting_for_proxy = State()
+    waiting_for_verification = State()
+    active = State()
+
 class LoginState(StatesGroup):
     waiting_for_phone = State()
     waiting_for_otp = State()
     waiting_for_password = State()
 
-# User login data store
 user_login_data = {}
 
 @router.message(Command("add_account"))
@@ -30,14 +34,14 @@ async def get_phone(msg: types.Message, state: FSMContext):
     phone = msg.text.strip()
     user_login_data[msg.from_user.id] = {"phone": phone}
 
-    # Ask for OTP and start listening for the next message (OTP)
+    # Ask for OTP and store OTP input method
     await msg.answer("📩 Enter the OTP sent to your Telegram:")
     await state.set_state(LoginState.waiting_for_otp)
 
 @router.message(LoginState.waiting_for_otp)
 async def get_otp(msg: types.Message, state: FSMContext):
     otp = msg.text.strip()
-
+    
     # Define the OTP input function
     async def otp_input():
         return otp
@@ -49,21 +53,27 @@ async def get_otp(msg: types.Message, state: FSMContext):
         return pass_msg.text.strip()
 
     try:
+        # Attempt login with OTP and password
         session_str, user = await login_with_otp(user_login_data[msg.from_user.id]["phone"], otp_input, pass_input)
-        # Save the account to the database
-        await save_account(msg.from_user.id, session_str, user.username or "unknown")
+        
+        # Save the account details
+        await save_account(msg.from_user.id, session_str, user.phone, user.username or "unknown")
+        
+        # Send success message
         await msg.answer(f"✅ Account {user.first_name} added successfully.")
     except Exception as e:
-        # Handle specific exceptions for OTP or password failures
+        # Specific error handling for OTP or 2FA password issues
         if "incorrect OTP" in str(e).lower():
+            logger.error(f"Incorrect OTP entered by user {msg.from_user.id}")
             await msg.answer("❌ Incorrect OTP. Please try again.")
         elif "incorrect password" in str(e).lower():
+            logger.error(f"Incorrect 2FA password entered by user {msg.from_user.id}")
             await msg.answer("❌ Incorrect 2FA password. Please try again.")
         else:
+            logger.error(f"Login failed for user {msg.from_user.id}: {str(e)}")
             await msg.answer(f"❌ Failed to login: {str(e)}")
-        logger.error(f"Login failed: {str(e)}")
     finally:
-        # Clear the FSM state
+        # Clear the state
         await state.clear()
 
 @router.message(Command("my_accounts"))
@@ -105,7 +115,6 @@ async def proxy_step(msg: types.Message, state: FSMContext):
             logger.error(f"Error with proxy format: {e}")
             return await msg.answer("⚠️ Invalid proxy format. Please try again.")
 
-    # Insert the account with or without the proxy into the database
     await accounts_col.insert_one({
         "session_string": data["session"],
         "owner_id": msg.from_user.id,
