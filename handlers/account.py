@@ -34,14 +34,14 @@ async def get_phone(msg: types.Message, state: FSMContext):
     phone = msg.text.strip()
     user_login_data[msg.from_user.id] = {"phone": phone}
 
-    # Send OTP request
+    # Send OTP request to the user
     await msg.answer("📩 Enter the OTP sent to your Telegram:")
-    await state.set_state(LoginState.waiting_for_otp)  # Set state to wait for OTP
+    await state.set_state(LoginState.waiting_for_otp)  # Now, wait for the OTP input after the message is sent
 
 @router.message(LoginState.waiting_for_otp)
 async def get_otp(msg: types.Message, state: FSMContext):
     otp = msg.text.strip()
-    
+
     # Logging OTP input attempt
     logger.info(f"User {msg.from_user.id} entered OTP: {otp}")
 
