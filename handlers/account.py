@@ -7,10 +7,11 @@ from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
 from api.clients.telethon_client import login_with_otp
 from services.accounts import save_account, get_user_accounts
 
-router = Router()
-
 # Set up logger
 logger = logging.getLogger(__name__)
+logging.basicConfig(level=logging.INFO)
+
+router = Router()
 
 class AccountStates(StatesGroup):
     waiting_for_session = State()
@@ -28,6 +29,7 @@ user_login_data = {}
 # Command to start the login process
 @router.message(Command("add_account"))
 async def start_login(msg: types.Message, state: FSMContext):
+    logger.info(f"User {msg.from_user.id} initiated the login process.")
     await msg.answer("📱 Enter your phone number (with country code):")
     await state.set_state(LoginState.waiting_for_phone)
 
@@ -36,6 +38,7 @@ async def start_login(msg: types.Message, state: FSMContext):
 async def get_phone(msg: types.Message, state: FSMContext):
     phone = msg.text.strip()
     user_login_data[msg.from_user.id] = {"phone": phone}
+    logger.info(f"User {msg.from_user.id} entered phone number: {phone}")
 
     # Send OTP request to the user
     await msg.answer("📩 Enter the OTP sent to your Telegram:")
@@ -66,6 +69,7 @@ async def get_otp(msg: types.Message, state: FSMContext):
 
         # Send success message
         await msg.answer(f"✅ Account {user.first_name} added successfully.")
+        logger.info(f"User {msg.from_user.id} successfully added account with phone: {phone_number}.")
     except Exception as e:
         # Specific error handling for OTP or 2FA password issues
         if "incorrect OTP" in str(e).lower():
@@ -91,14 +95,16 @@ async def show_accounts(msg: types.Message):
     await msg.answer(f"🔐 Your Accounts:\n{text}")
 
 # Command to add Telethon session string
-@router.message(Command("add_account"))
-async def add_account_cmd(msg: types.Message, state: FSMContext):
+@router.message(Command("add_account_session"))
+async def add_account_session(msg: types.Message, state: FSMContext):
+    logger.info(f"User {msg.from_user.id} started adding account via session string.")
     await state.set_state(AccountStates.waiting_for_session)
     await msg.answer("📱 Send your Telethon session string:")
 
 # Handle session string input
 @router.message(AccountStates.waiting_for_session)
 async def session_step(msg: types.Message, state: FSMContext):
+    logger.info(f"User {msg.from_user.id} entered session string.")
     await state.update_data(session=msg.text)
     
     # Add the 'Skip' button for proxy configuration
@@ -154,3 +160,4 @@ async def add_proxy(c: types.CallbackQuery, state: FSMContext):
     await state.set_state(AccountStates.waiting_for_proxy)
 
 __all__ = ["router"]
+    
