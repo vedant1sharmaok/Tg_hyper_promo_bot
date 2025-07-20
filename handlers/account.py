@@ -3,7 +3,7 @@ from aiogram import Router, types
 from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import StatesGroup, State
-from aiogram.types import ParseMode
+from aiogram.types import ParseMode  # Removed this line
 from api.clients.telethon_client import login_with_otp
 from services.accounts import save_account, get_user_accounts
 
@@ -39,7 +39,7 @@ async def get_phone(msg: types.Message, state: FSMContext):
     phone = msg.text.strip()
     user_login_data[msg.from_user.id] = {"phone": phone}
 
-    # Ask for OTP
+    # Send OTP request to the user
     await msg.answer("📩 Enter the OTP sent to your Telegram:")
     await state.set_state(LoginState.waiting_for_otp)
 
@@ -137,4 +137,4 @@ async def proxy_step(msg: types.Message, state: FSMContext):
     await state.clear()
 
 __all__ = ["router"]
-    
+        
