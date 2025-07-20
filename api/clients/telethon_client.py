@@ -22,9 +22,19 @@ async def login_with_otp(phone: str, code_callback, password_callback=None):
     return session_str, user
 
 async def test_session(session_str):
-    client = TelegramClient(StringSession(session_str), API_ID, API_HASH)
-    await client.connect()
-    user = await client.get_me()
-    await client.disconnect()
-    return user
-  
+    try:
+        # Try to create the Telegram client using the provided session string
+        client = TelegramClient(StringSession(session_str), API_ID, API_HASH)
+        await client.connect()
+        
+        # Fetch user details to confirm the session is valid
+        user = await client.get_me()
+        await client.disconnect()
+        return user
+    except ValueError as e:
+        # This will catch any invalid session string errors
+        raise Exception("Not a valid string session. Please provide a valid session.")
+    except Exception as e:
+        # Handle any other exceptions
+        raise Exception(f"Error occurred while validating session string: {str(e)}")
+        
