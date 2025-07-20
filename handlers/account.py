@@ -3,16 +3,16 @@ from aiogram import Router, types
 from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import StatesGroup, State
+from aiogram.types import ParseMode
 from api.clients.telethon_client import login_with_otp
 from services.accounts import save_account, get_user_accounts
-from asyncio.exceptions import TimeoutError
-from pyrogram import Client, filters
 
 router = Router()
 
 # Set up logger
 logger = logging.getLogger(__name__)
 
+# FSM states for the bot
 class AccountStates(StatesGroup):
     waiting_for_session = State()
     waiting_for_proxy = State()
@@ -24,46 +24,43 @@ class LoginState(StatesGroup):
     waiting_for_otp = State()
     waiting_for_password = State()
 
+# Dictionary to store temporary user login data
 user_login_data = {}
 
-# Old function: add_account command and flow
+# Function to handle adding account
 @router.message(Command("add_account"))
 async def start_login(msg: types.Message, state: FSMContext):
     await msg.answer("📱 Enter your phone number (with country code):")
     await state.set_state(LoginState.waiting_for_phone)
 
+# Function to capture phone number
 @router.message(LoginState.waiting_for_phone)
 async def get_phone(msg: types.Message, state: FSMContext):
     phone = msg.text.strip()
     user_login_data[msg.from_user.id] = {"phone": phone}
 
-    # Send OTP request to the user
+    # Ask for OTP
     await msg.answer("📩 Enter the OTP sent to your Telegram:")
-
-    # Use FSMContext to wait for OTP input
     await state.set_state(LoginState.waiting_for_otp)
 
-# New OTP Flow: Using Pyrogram to handle OTP and 2FA password
+# Function to capture OTP and handle login process
 @router.message(LoginState.waiting_for_otp)
 async def get_otp(msg: types.Message, state: FSMContext):
-    phone_number = user_login_data[msg.from_user.id]["phone"]
     otp = msg.text.strip()
+    phone_number = user_login_data[msg.from_user.id]["phone"]
 
-    # Log the OTP input attempt
     logger.info(f"User {msg.from_user.id} entered OTP: {otp}")
 
-    # Pyrogram Client setup (this will handle OTP)
     async def otp_input():
         return otp
 
-    # Two-step password input function
     async def pass_input():
         await msg.answer("🔐 Enter your 2FA password:")
         pass_msg = await state.wait_for_message()
         return pass_msg.text.strip()
 
     try:
-        # Attempt to login with OTP and password
+        # Attempt login with OTP and password
         session_str, user = await login_with_otp(phone_number, otp_input, pass_input)
 
         # Save the account details to the database
@@ -72,7 +69,7 @@ async def get_otp(msg: types.Message, state: FSMContext):
         # Send success message
         await msg.answer(f"✅ Account {user.first_name} added successfully.")
     except Exception as e:
-        # Handle OTP or 2FA errors
+        # Specific error handling for OTP or 2FA password issues
         if "incorrect OTP" in str(e).lower():
             logger.error(f"Incorrect OTP entered by user {msg.from_user.id}")
             await msg.answer("❌ Incorrect OTP. Please try again.")
@@ -83,7 +80,7 @@ async def get_otp(msg: types.Message, state: FSMContext):
             logger.error(f"Login failed for user {msg.from_user.id}: {str(e)}")
             await msg.answer(f"❌ Failed to login: {str(e)}")
     finally:
-        # Clear the state after completion
+        # Clear the state
         await state.clear()
 
 # Function to show linked accounts
@@ -96,17 +93,19 @@ async def show_accounts(msg: types.Message):
     await msg.answer(f"🔐 Your Accounts:\n{text}")
 
 # Function to add account using session string
-@router.message(Command("add_account_session"))
+@router.message(Command("add_account"))
 async def add_account_cmd(msg: types.Message, state: FSMContext):
     await state.set_state(AccountStates.waiting_for_session)
     await msg.answer("📱 Send your Telethon session string:")
 
+# Handle session string and proxy
 @router.message(AccountStates.waiting_for_session)
 async def session_step(msg: types.Message, state: FSMContext):
     await state.update_data(session=msg.text)
     await msg.answer("🌐 Enter proxy in format:\n`type:host:port:username:password`\n\nExample:\nsocks5:127.0.0.1:1080:user:pass\nSend `skip` to add without proxy.")
     await state.set_state(AccountStates.waiting_for_proxy)
 
+# Handle proxy setup
 @router.message(AccountStates.waiting_for_proxy)
 async def proxy_step(msg: types.Message, state: FSMContext):
     data = await state.get_data()
@@ -138,3 +137,4 @@ async def proxy_step(msg: types.Message, state: FSMContext):
     await state.clear()
 
 __all__ = ["router"]
+    
