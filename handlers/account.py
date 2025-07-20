@@ -85,7 +85,7 @@ async def show_accounts(msg: types.Message):
     text = "\n".join([f"📱 {a['phone']} | @{a.get('username', 'unknown')}" for a in accounts])
     await msg.answer(f"🔐 Your Accounts:\n{text}")
 
-@router.message(Command("add_account"))
+@router.message(Command("add_account_session"))
 async def add_account_cmd(msg: types.Message, state: FSMContext):
     await state.set_state(AccountStates.waiting_for_session)
     await msg.answer("📱 Send your Telethon session string:")
