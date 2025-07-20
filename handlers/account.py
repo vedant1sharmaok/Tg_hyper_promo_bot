@@ -3,6 +3,7 @@ from aiogram import Router, types
 from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import StatesGroup, State
+from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
 from api.clients.telethon_client import login_with_otp
 from services.accounts import save_account, get_user_accounts
 
@@ -24,11 +25,13 @@ class LoginState(StatesGroup):
 
 user_login_data = {}
 
+# Command to start the login process
 @router.message(Command("add_account"))
 async def start_login(msg: types.Message, state: FSMContext):
     await msg.answer("📱 Enter your phone number (with country code):")
     await state.set_state(LoginState.waiting_for_phone)
 
+# Handle phone number input
 @router.message(LoginState.waiting_for_phone)
 async def get_phone(msg: types.Message, state: FSMContext):
     phone = msg.text.strip()
@@ -38,6 +41,7 @@ async def get_phone(msg: types.Message, state: FSMContext):
     await msg.answer("📩 Enter the OTP sent to your Telegram:")
     await state.set_state(LoginState.waiting_for_otp)
 
+# Handle OTP input
 @router.message(LoginState.waiting_for_otp)
 async def get_otp(msg: types.Message, state: FSMContext):
     otp = msg.text.strip()
@@ -77,6 +81,7 @@ async def get_otp(msg: types.Message, state: FSMContext):
         # Clear the state
         await state.clear()
 
+# Command to show the accounts linked to the user
 @router.message(Command("my_accounts"))
 async def show_accounts(msg: types.Message):
     accounts = await get_user_accounts(msg.from_user.id)
@@ -85,17 +90,30 @@ async def show_accounts(msg: types.Message):
     text = "\n".join([f"📱 {a['phone']} | @{a.get('username', 'unknown')}" for a in accounts])
     await msg.answer(f"🔐 Your Accounts:\n{text}")
 
-@router.message(Command("add_account_session"))
+# Command to add Telethon session string
+@router.message(Command("add_account"))
 async def add_account_cmd(msg: types.Message, state: FSMContext):
     await state.set_state(AccountStates.waiting_for_session)
     await msg.answer("📱 Send your Telethon session string:")
 
+# Handle session string input
 @router.message(AccountStates.waiting_for_session)
 async def session_step(msg: types.Message, state: FSMContext):
     await state.update_data(session=msg.text)
-    await msg.answer("🌐 Enter proxy in format:\n`type:host:port:username:password`\n\nExample:\nsocks5:127.0.0.1:1080:user:pass\nSend `skip` to add without proxy.")
+    
+    # Add the 'Skip' button for proxy configuration
+    keyboard = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="Skip Proxy", callback_data="skip_proxy")],
+        [InlineKeyboardButton(text="Add Proxy", callback_data="add_proxy")]
+    ])
+    
+    await msg.answer(
+        "🌐 Enter proxy in format:\n`type:host:port:username:password`\n\nExample:\nsocks5:127.0.0.1:1080:user:pass\nSend `skip` to add without proxy.",
+        reply_markup=keyboard
+    )
     await state.set_state(AccountStates.waiting_for_proxy)
 
+# Handle the proxy input
 @router.message(AccountStates.waiting_for_proxy)
 async def proxy_step(msg: types.Message, state: FSMContext):
     data = await state.get_data()
@@ -116,15 +134,23 @@ async def proxy_step(msg: types.Message, state: FSMContext):
             logger.error(f"Error with proxy format: {e}")
             return await msg.answer("⚠️ Invalid proxy format. Please try again.")
 
-    await accounts_col.insert_one({
-        "session_string": data["session"],
-        "owner_id": msg.from_user.id,
-        "proxy": proxy,
-        "phone": "unknown"
-    })
+    await save_account(msg.from_user.id, data["session"], "unknown", "unknown")
 
     await msg.answer("✅ Account added successfully with proxy!" if proxy else "✅ Account added without proxy.")
     await state.clear()
 
+# Callback for "skip_proxy"
+@router.callback_query(lambda c: c.data == "skip_proxy")
+async def skip_proxy(c: types.CallbackQuery, state: FSMContext):
+    data = await state.get_data()
+    await save_account(c.from_user.id, data["session"], "unknown", "unknown")
+    await c.message.answer("✅ Account added without proxy.")
+    await state.clear()
+
+# Callback for "add_proxy"
+@router.callback_query(lambda c: c.data == "add_proxy")
+async def add_proxy(c: types.CallbackQuery, state: FSMContext):
+    await c.message.answer("Please enter the proxy in the format `type:host:port:username:password`.")
+    await state.set_state(AccountStates.waiting_for_proxy)
+
 __all__ = ["router"]
-    
