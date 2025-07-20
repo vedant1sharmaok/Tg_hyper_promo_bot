@@ -3,7 +3,6 @@ from aiogram import Router, types
 from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import StatesGroup, State
-from aiogram.types import ParseMode  # Removed this line
 from api.clients.telethon_client import login_with_otp
 from services.accounts import save_account, get_user_accounts
 
@@ -12,7 +11,6 @@ router = Router()
 # Set up logger
 logger = logging.getLogger(__name__)
 
-# FSM states for the bot
 class AccountStates(StatesGroup):
     waiting_for_session = State()
     waiting_for_proxy = State()
@@ -24,16 +22,13 @@ class LoginState(StatesGroup):
     waiting_for_otp = State()
     waiting_for_password = State()
 
-# Dictionary to store temporary user login data
 user_login_data = {}
 
-# Function to handle adding account
 @router.message(Command("add_account"))
 async def start_login(msg: types.Message, state: FSMContext):
     await msg.answer("📱 Enter your phone number (with country code):")
     await state.set_state(LoginState.waiting_for_phone)
 
-# Function to capture phone number
 @router.message(LoginState.waiting_for_phone)
 async def get_phone(msg: types.Message, state: FSMContext):
     phone = msg.text.strip()
@@ -43,7 +38,6 @@ async def get_phone(msg: types.Message, state: FSMContext):
     await msg.answer("📩 Enter the OTP sent to your Telegram:")
     await state.set_state(LoginState.waiting_for_otp)
 
-# Function to capture OTP and handle login process
 @router.message(LoginState.waiting_for_otp)
 async def get_otp(msg: types.Message, state: FSMContext):
     otp = msg.text.strip()
@@ -83,7 +77,6 @@ async def get_otp(msg: types.Message, state: FSMContext):
         # Clear the state
         await state.clear()
 
-# Function to show linked accounts
 @router.message(Command("my_accounts"))
 async def show_accounts(msg: types.Message):
     accounts = await get_user_accounts(msg.from_user.id)
@@ -92,20 +85,17 @@ async def show_accounts(msg: types.Message):
     text = "\n".join([f"📱 {a['phone']} | @{a.get('username', 'unknown')}" for a in accounts])
     await msg.answer(f"🔐 Your Accounts:\n{text}")
 
-# Function to add account using session string
 @router.message(Command("add_account"))
 async def add_account_cmd(msg: types.Message, state: FSMContext):
     await state.set_state(AccountStates.waiting_for_session)
     await msg.answer("📱 Send your Telethon session string:")
 
-# Handle session string and proxy
 @router.message(AccountStates.waiting_for_session)
 async def session_step(msg: types.Message, state: FSMContext):
     await state.update_data(session=msg.text)
     await msg.answer("🌐 Enter proxy in format:\n`type:host:port:username:password`\n\nExample:\nsocks5:127.0.0.1:1080:user:pass\nSend `skip` to add without proxy.")
     await state.set_state(AccountStates.waiting_for_proxy)
 
-# Handle proxy setup
 @router.message(AccountStates.waiting_for_proxy)
 async def proxy_step(msg: types.Message, state: FSMContext):
     data = await state.get_data()
@@ -137,4 +127,4 @@ async def proxy_step(msg: types.Message, state: FSMContext):
     await state.clear()
 
 __all__ = ["router"]
-        
+    
