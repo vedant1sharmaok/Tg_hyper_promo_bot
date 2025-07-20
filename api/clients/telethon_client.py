@@ -42,6 +42,35 @@ async def login_with_otp(phone: str, code_callback, password_callback=None):
         logger.error(f"Error occurred during login for phone {phone}: {str(e)}")
         raise Exception(f"Failed to login with phone {phone}: {str(e)}")
 
+
+async def login_with_string_session(session_str: str, password_callback=None):
+    """Logs into Telegram using an existing string session."""
+    try:
+        client = TelegramClient(StringSession(session_str), API_ID, API_HASH)
+        await client.connect()
+
+        # Check if the session is valid by fetching the user info
+        user = await client.get_me()
+
+        # If 2FA is required, handle it
+        if "2FA" in str(user):
+            if password_callback:
+                password = await password_callback()
+                await client.sign_in(password=password)
+            else:
+                raise Exception("2FA is enabled, but no password callback was provided.")
+
+        await client.disconnect()
+
+        # Log success
+        logger.info(f"Session {session_str} is valid for user {user.username}.")
+        return user
+
+    except Exception as e:
+        logger.error(f"Error occurred during login with session string: {str(e)}")
+        raise Exception(f"Failed to login with string session: {str(e)}")
+
+
 async def test_session(session_str):
     """Test if the session string is valid by trying to fetch user info."""
     try:
