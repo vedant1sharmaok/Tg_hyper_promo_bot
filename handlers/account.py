@@ -27,19 +27,14 @@ user_login_data = {}
 
 # Duplicate check function
 async def check_duplicate_account(user_id: int, phone: str):
-    # Retrieve all accounts linked to the user
     accounts = await get_user_accounts(user_id)
-    
-    # Check if the phone number is already linked to an account
     for account in accounts:
         if account['phone'] == phone:
             return True  # Account is a duplicate
-    
     return False  # No duplicate found
 
 # Function to remove user account
 async def remove_user_account(user_id: int, phone: str):
-    # Remove the account by phone number
     result = await remove_account(user_id, phone)
     if result:
         return "✅ Account removed successfully."
@@ -59,7 +54,6 @@ async def get_phone(msg: types.Message, state: FSMContext):
 
     # Check for duplicate account
     is_duplicate = await check_duplicate_account(msg.from_user.id, phone)
-    
     if is_duplicate:
         await msg.answer("❌ This account is already linked.")
         return
@@ -75,7 +69,7 @@ async def get_otp(msg: types.Message, state: FSMContext):
     # Logging OTP input attempt
     logger.info(f"User {msg.from_user.id} entered OTP: {otp}")
 
-    # Define the OTP input function
+    # Retry logic
     async def otp_input():
         return otp
 
@@ -178,4 +172,3 @@ async def proxy_step(msg: types.Message, state: FSMContext):
 
 # Exporting router for inclusion in the main app
 __all__ = ["router"]
-    
