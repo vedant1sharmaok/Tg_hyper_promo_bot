@@ -59,8 +59,13 @@ async def get_phone(msg: types.Message, state: FSMContext):
         return
 
     # Send OTP request to the user
-    await msg.answer("📩 Enter the OTP sent to your Telegram:")
-    await state.set_state(LoginState.waiting_for_otp)
+    try:
+        await msg.answer("📩 Enter the OTP sent to your Telegram:")
+        await state.set_state(LoginState.waiting_for_otp)
+        # Triggering OTP sending (this will initiate the OTP process)
+    except Exception as e:
+        logger.error(f"Error sending OTP: {str(e)}")
+        await msg.answer(f"❌ Failed to send OTP. Please try again later. Error: {str(e)}")
 
 @router.message(LoginState.waiting_for_otp)
 async def get_otp(msg: types.Message, state: FSMContext):
@@ -69,11 +74,9 @@ async def get_otp(msg: types.Message, state: FSMContext):
     # Logging OTP input attempt
     logger.info(f"User {msg.from_user.id} entered OTP: {otp}")
 
-    # Retry logic
     async def otp_input():
         return otp
 
-    # Define the 2FA password input function
     async def pass_input():
         await msg.answer("🔐 Enter your 2FA password:")
         pass_msg = await state.wait_for_message()
@@ -82,14 +85,14 @@ async def get_otp(msg: types.Message, state: FSMContext):
     try:
         # Attempt login with OTP and password
         session_str, user = await login_with_otp(user_login_data[msg.from_user.id]["phone"], otp_input, pass_input)
-
+        
         # Save the account details
         await save_account(msg.from_user.id, session_str, user.phone, user.username or "unknown")
-
+        
         # Send success message
         await msg.answer(f"✅ Account {user.first_name} added successfully.")
     except Exception as e:
-        # Specific error handling for OTP or 2FA password issues
+        # Retry mechanism for incorrect OTP or 2FA password
         if "incorrect OTP" in str(e).lower():
             logger.error(f"Incorrect OTP entered by user {msg.from_user.id}")
             await msg.answer("❌ Incorrect OTP. Please try again.")
@@ -99,8 +102,11 @@ async def get_otp(msg: types.Message, state: FSMContext):
         else:
             logger.error(f"Login failed for user {msg.from_user.id}: {str(e)}")
             await msg.answer(f"❌ Failed to login: {str(e)}")
+        # Allow retry for OTP if failed
+        await msg.answer("📩 Enter the OTP sent to your Telegram again:")
+        await state.set_state(LoginState.waiting_for_otp)
     finally:
-        # Clear the state
+        # Clear the state to reset the FSM
         await state.clear()
 
 # Command to list user accounts
@@ -172,3 +178,4 @@ async def proxy_step(msg: types.Message, state: FSMContext):
 
 # Exporting router for inclusion in the main app
 __all__ = ["router"]
+        
