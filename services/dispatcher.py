@@ -1,6 +1,8 @@
+from datetime import datetime
 import asyncio
 from telethon.sync import TelegramClient
 from telethon.sessions import StringSession
+from telethon.errors import FloodWaitError
 from config import API_ID, API_HASH
 from database import db
 
@@ -9,53 +11,53 @@ logs_col = db.logs
 
 async def dispatch_campaign(campaign):
     groups = campaign["target_groups"]
-    text = campaign["text"]
+    text = campaign.get("text")
     media = campaign["media_path"]
     account_ids = campaign["accounts_used"]
     delay_group = campaign["interval_between_groups"]
     delay_msg = campaign["interval_between_messages"]
+    forward_from = campaign.get("forward_from")  # added
 
-    # For now, rotate between accounts (one per group)
-    account_cursor = accounts_col.find({"_id": {"$in": account_ids}})
-    accounts = await account_cursor.to_list(100)
+    # iterate accounts first (kept same structure)
+    for acc in await accounts_col.find({"phone": {"$in": account_ids}}).to_list(100):
+        client = TelegramClient(StringSession(acc["session_string"]), API_ID, API_HASH)
+        await client.connect()
 
-    for i, group in enumerate(groups):
-        acc_index = i % len(accounts)
-        acc = accounts[acc_index]
+        # per-group loop
+        for group in groups:
+            try:
+                if forward_from:
+                    # expect link like https://t.me/<chat>/<msg_id>
+                    parts = forward_from.split("/")
+                    src_chat = parts[-2]
+                    msg_id = int(parts[-1])
+                    await client.forward_messages(entity=group, messages=msg_id, from_peer=src_chat)
+                else:
+                    if media:
+                        await client.send_file(group, media, caption=text or "")
+                    else:
+                        await client.send_message(group, text or "")
 
-        try:
-            from app.services.proxy import get_client
-client = get_client(acc["session_string"], acc.get("proxy"))
-            await client.connect()
+                await logs_col.insert_one({
+                    "campaign": campaign["name"],
+                    "group": group,
+                    "account": acc["phone"],
+                    "timestamp": datetime.utcnow(),
+                    "status": "sent"
+                })
+                await asyncio.sleep(delay_msg)
+            except FloodWaitError as e:
+                await asyncio.sleep(e.seconds + 3)
+            except Exception as e:
+                await logs_col.insert_one({
+                    "campaign": campaign["name"],
+                    "group": group,
+                    "account": acc["phone"],
+                    "timestamp": datetime.utcnow(),
+                    "status": "failed",
+                    "error": str(e)
+                })
+            await asyncio.sleep(delay_group)
 
-            if not await client.is_user_authorized():
-                await client.disconnect()
-                continue
-
-            if media:
-                await client.send_file(group, media, caption=text)
-            else:
-                await client.send_message(group, text)
-
-            await logs_col.insert_one({
-                "campaign": campaign["name"],
-                "group": group,
-                "account": acc["phone"],
-                "timestamp": datetime.utcnow(),
-                "status": "sent"
-            })
-
-            await client.disconnect()
-
-        except Exception as e:
-            await logs_col.insert_one({
-                "campaign": campaign["name"],
-                "group": group,
-                "account": acc["phone"],
-                "timestamp": datetime.utcnow(),
-                "status": "failed",
-                "error": str(e)
-            })
-
-        await asyncio.sleep(delay_group)
-          
+        await client.disconnect()
+    
