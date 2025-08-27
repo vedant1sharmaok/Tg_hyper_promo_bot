@@ -1,7 +1,6 @@
 from aiogram import Router, types
 from aiogram.filters import Command
 from services.group_scraper import (
-    search_public_groups,          # existing
     fetch_joined_public_groups,    # added
     join_groups_with_intervals     # added
 )
