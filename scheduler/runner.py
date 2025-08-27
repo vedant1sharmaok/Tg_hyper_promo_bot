@@ -10,4 +10,4 @@ async def scheduler_loop():
         active_campaigns = await campaigns_col.find({"status": "active"}).to_list(100)
         for campaign in active_campaigns:
             asyncio.create_task(dispatch_campaign(campaign))
-        await asyncio.sleep(60)  # Check every 60 seconds
+        await asyncio.sleep(30)  # was 60
