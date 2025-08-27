@@ -2,44 +2,62 @@ from database import db
 
 accounts_col = db.accounts
 
-# Function to save a new account
-async def save_account(user_id, session_str, phone, username, is_active=True):
-    await accounts_col.insert_one({
+# --------- OLD API (kept, enhanced) ---------
+async def save_account(user_id, session_str, phone, username, is_active=True, proxy=None):
+    """
+    Upsert account for this owner. Prevents duplicates by phone OR session_string.
+    """
+    existing = await accounts_col.find_one({
+        "owner_id": user_id,
+        "$or": [{"phone": phone}, {"session_string": session_str}]
+    })
+
+    doc = {
         "owner_id": user_id,
         "session_string": session_str,
         "phone": phone,
         "username": username,
-        "active": is_active
-    })
+        "active": is_active,
+        "proxy": proxy
+    }
 
-# Function to get all accounts linked to a user
+    if existing:
+        await accounts_col.update_one({"_id": existing["_id"]}, {"$set": doc})
+        return existing["_id"]
+    await accounts_col.insert_one(doc)
+    return True
+
+
 async def get_user_accounts(user_id):
-    return await accounts_col.find({"owner_id": user_id}).to_list(length=100)
+    return await accounts_col.find({"owner_id": user_id}).to_list(100)
 
-# Function to remove an account by user_id and phone
-async def remove_account(user_id, phone):
-    """
-    Removes an account by phone number and user ID.
-    Returns True if the account was found and removed, False otherwise.
-    """
-    account = await accounts_col.find_one({"owner_id": user_id, "phone": phone})
-    
-    if account:
-        await accounts_col.delete_one({"owner_id": user_id, "phone": phone})
-        return True  # Account removed successfully
-    else:
-        return False  # Account not found
-
-# Function to check if an account is already linked by user_id and phone
+# (kept) original duplicate checker by phone
 async def check_duplicate_account(user_id, phone):
-    """
-    Checks if an account is already linked to the user by phone number.
-    Returns True if the account exists, False otherwise.
-    """
     account = await accounts_col.find_one({"owner_id": user_id, "phone": phone})
-    
-    if account:
-        return True  # Duplicate found
-    else:
-        return False  # No duplicate found
+    return bool(account)
+
+# --------- NEW HELPERS (added) ---------
+async def check_duplicate_account_by_session(user_id, session_str):
+    existing = await accounts_col.find_one({"owner_id": user_id, "session_string": session_str})
+    return existing is not None
+
+async def remove_account(user_id, identifier):
+    """
+    identifier: phone or username
+    """
+    res = await accounts_col.delete_one({
+        "owner_id": user_id,
+        "$or": [{"phone": identifier}, {"username": identifier}]
+    })
+    return res.deleted_count > 0
+
+async def update_proxy(user_id, identifier, proxy: dict | None):
+    """
+    Update/clear proxy for an account (by phone or username)
+    proxy example: {"scheme":"socks5","host":"1.2.3.4","port":1080,"username":"u","password":"p"}
+    """
+    await accounts_col.update_one(
+        {"owner_id": user_id, "$or": [{"phone": identifier}, {"username": identifier}]},
+        {"$set": {"proxy": proxy}}
+    )
     
