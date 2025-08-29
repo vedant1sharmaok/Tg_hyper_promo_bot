@@ -1,95 +1,96 @@
 from aiogram import Router, types, F
+from aiogram.fsm.context import FSMContext
 from aiogram.filters import Command
 from aiogram.fsm.state import StatesGroup, State
-from aiogram.fsm.context import FSMContext
-from services.campaigns import save_campaign, get_user_campaigns, update_campaign_status
+from database.db import save_campaign  # existing DB function
+from handlers.message import schedule_campaign  # existing scheduler
+import asyncio
 
 router = Router()
 
-class CampaignState(StatesGroup):
+class CampaignWizard(StatesGroup):
     name = State()
     text = State()
     media = State()
     groups = State()
     accounts = State()
-    delay_group = State()
-    delay_message = State()
-
-temp_campaign_data = {}
+    delay_groups = State()
+    delay_messages = State()
 
 @router.message(Command("new_campaign"))
-async def new_campaign(msg: types.Message, state: FSMContext):
+async def cmd_new_campaign(msg: types.Message, state: FSMContext):
+    await state.set_state(CampaignWizard.name)
     await msg.answer("📛 Enter campaign name:")
-    await state.set_state(CampaignState.name)
 
-@router.message(CampaignState.name)
-async def get_name(msg: types.Message, state: FSMContext):
-    temp_campaign_data[msg.from_user.id] = {"name": msg.text.strip()}
+@router.message(CampaignWizard.name)
+async def step_name(msg: types.Message, state: FSMContext):
+    await state.update_data(name=msg.text)
+    await state.set_state(CampaignWizard.text)
     await msg.answer("📝 Enter the message text:")
-    await state.set_state(CampaignState.text)
 
-@router.message(CampaignState.text)
-async def get_text(msg: types.Message, state: FSMContext):
-    temp_campaign_data[msg.from_user.id]["text"] = msg.text.strip()
+@router.message(CampaignWizard.text)
+async def step_text(msg: types.Message, state: FSMContext):
+    await state.update_data(text=msg.text)
+    await state.set_state(CampaignWizard.media)
     await msg.answer("📎 Send an image/video/document for media or /skip:")
-    await state.set_state(CampaignState.media)
 
-@router.message(CampaignState.media, F.content_type.in_({"photo", "video", "document"}))
-async def get_media(msg: types.Message, state: FSMContext, bot):
-    file_id = msg.photo[-1].file_id if msg.photo else msg.document.file_id if msg.document else msg.video.file_id
-    file = await bot.get_file(file_id)
-    media_path = f"static/media/{file_id}"
-    await bot.download_file(file.file_path, destination=media_path)
-    temp_campaign_data[msg.from_user.id]["media_path"] = media_path
+@router.message(CampaignWizard.media, F.text == "/skip")
+async def step_media_skip(msg: types.Message, state: FSMContext):
+    await state.update_data(media=None)
+    await state.set_state(CampaignWizard.groups)
     await msg.answer("📮 Enter target group usernames separated by commas:")
-    await state.set_state(CampaignState.groups)
 
-@router.message(CampaignState.media, F.text.lower() == "/skip")
-async def skip_media(msg: types.Message, state: FSMContext):
-    temp_campaign_data[msg.from_user.id]["media_path"] = None
+@router.message(CampaignWizard.media)
+async def step_media(msg: types.Message, state: FSMContext):
+    # store just a file_id (works for photo/document/video)
+    file_id = None
+    if msg.photo:
+        file_id = msg.photo[-1].file_id
+    elif msg.document:
+        file_id = msg.document.file_id
+    elif msg.video:
+        file_id = msg.video.file_id
+    await state.update_data(media=file_id)
+    await state.set_state(CampaignWizard.groups)
     await msg.answer("📮 Enter target group usernames separated by commas:")
-    await state.set_state(CampaignState.groups)
 
-@router.message(CampaignState.groups)
-async def get_groups(msg: types.Message, state: FSMContext):
-    groups = [g.strip() for g in msg.text.split(",") if g.strip()]
-    temp_campaign_data[msg.from_user.id]["target_groups"] = groups
+@router.message(CampaignWizard.groups)
+async def step_groups(msg: types.Message, state: FSMContext):
+    groups = [g.strip().lstrip("@") for g in msg.text.replace(",", " ").split() if g.strip()]
+    await state.update_data(groups=groups)
+    await state.set_state(CampaignWizard.accounts)
     await msg.answer("👤 Enter account IDs to use (comma-separated or /all):")
-    await state.set_state(CampaignState.accounts)
 
-@router.message(CampaignState.accounts)
-async def get_accounts(msg: types.Message, state: FSMContext):
-    accounts = msg.text.strip()
-    if accounts == "/all":
-        account_ids = []  # Will assign all user’s accounts later
-    else:
-        account_ids = [a.strip() for a in accounts.split(",") if a.strip()]
-    temp_campaign_data[msg.from_user.id]["accounts_used"] = account_ids
+@router.message(CampaignWizard.accounts)
+async def step_accounts(msg: types.Message, state: FSMContext):
+    await state.update_data(accounts=msg.text.strip())
+    await state.set_state(CampaignWizard.delay_groups)
     await msg.answer("⏱️ Enter delay between groups (seconds):")
-    await state.set_state(CampaignState.delay_group)
 
-@router.message(CampaignState.delay_group)
-async def get_group_delay(msg: types.Message, state: FSMContext):
-    try:
-        temp_campaign_data[msg.from_user.id]["interval_between_groups"] = int(msg.text.strip())
-        await msg.answer("⏳ Enter delay between messages in a group (seconds):")
-        await state.set_state(CampaignState.delay_message)
-    except:
-        await msg.answer("⚠️ Please enter a valid number")
+@router.message(CampaignWizard.delay_groups)
+async def step_delay_groups(msg: types.Message, state: FSMContext):
+    await state.update_data(delay_groups=int(msg.text))
+    await state.set_state(CampaignWizard.delay_messages)
+    await msg.answer("⏳ Enter delay between messages in a group (seconds):")
 
-@router.message(CampaignState.delay_message)
-async def get_msg_delay(msg: types.Message, state: FSMContext):
-    try:
-        temp_campaign_data[msg.from_user.id]["interval_between_messages"] = int(msg.text.strip())
-        data = temp_campaign_data.pop(msg.from_user.id)
-        await save_campaign(
-            msg.from_user.id,
-            data["name"], data["text"], data["media_path"],
-            data["target_groups"], data["accounts_used"],
-            data["interval_between_groups"], data["interval_between_messages"]
-        )
-        await msg.answer("✅ Campaign saved and activated!")
-        await state.clear()
-    except Exception as e:
-        await msg.answer(f"⚠️ Error saving campaign: {str(e)}")
-                   
+@router.message(CampaignWizard.delay_messages)
+async def step_delay_messages(msg: types.Message, state: FSMContext):
+    data = await state.get_data()
+    delay_messages = int(msg.text)
+
+    campaign_id = await save_campaign(
+        user_id=msg.from_user.id,
+        name=data["name"],
+        text=data["text"],
+        media=data.get("media"),
+        groups=data["groups"],                 # list of usernames (no @)
+        accounts=data["accounts"],             # "/all" or "1,2,3"
+        delay_groups=data["delay_groups"],
+        delay_messages=delay_messages
+    )
+
+    await msg.answer("✅ Campaign saved and activated!")
+    # 🚀 start immediately in background
+    asyncio.create_task(schedule_campaign(campaign_id))
+    await state.clear()
+    
