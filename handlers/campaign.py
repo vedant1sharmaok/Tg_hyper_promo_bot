@@ -2,19 +2,19 @@ from aiogram import Router, types, F
 from aiogram.fsm.context import FSMContext
 from aiogram.filters import Command
 from aiogram.fsm.state import StatesGroup, State
-from database.db import save_campaign  # existing DB function
-from handlers.message import schedule_campaign  # existing scheduler
+from services.campaigns import save_campaign   # FIX: import from services, not database.db
+from handlers.message import schedule_campaign
 import asyncio
 
 router = Router()
 
 class CampaignWizard(StatesGroup):
-    name = State()
-    text = State()
-    media = State()
-    groups = State()
-    accounts = State()
-    delay_groups = State()
+    name           = State()
+    text           = State()
+    media          = State()
+    groups         = State()
+    accounts       = State()
+    delay_groups   = State()
     delay_messages = State()
 
 @router.message(Command("new_campaign"))
@@ -42,7 +42,6 @@ async def step_media_skip(msg: types.Message, state: FSMContext):
 
 @router.message(CampaignWizard.media)
 async def step_media(msg: types.Message, state: FSMContext):
-    # store just a file_id (works for photo/document/video)
     file_id = None
     if msg.photo:
         file_id = msg.photo[-1].file_id
@@ -69,28 +68,38 @@ async def step_accounts(msg: types.Message, state: FSMContext):
 
 @router.message(CampaignWizard.delay_groups)
 async def step_delay_groups(msg: types.Message, state: FSMContext):
-    await state.update_data(delay_groups=int(msg.text))
+    # FIX: validate integer input
+    try:
+        await state.update_data(delay_groups=int(msg.text))
+    except ValueError:
+        await msg.answer("⚠️ Please enter a valid number of seconds:")
+        return
     await state.set_state(CampaignWizard.delay_messages)
     await msg.answer("⏳ Enter delay between messages in a group (seconds):")
 
 @router.message(CampaignWizard.delay_messages)
 async def step_delay_messages(msg: types.Message, state: FSMContext):
-    data = await state.get_data()
-    delay_messages = int(msg.text)
+    # FIX: validate integer input
+    try:
+        delay_messages = int(msg.text)
+    except ValueError:
+        await msg.answer("⚠️ Please enter a valid number of seconds:")
+        return
 
+    data = await state.get_data()
+
+    # FIX: use correct parameter names matching services/campaigns.py save_campaign signature
     campaign_id = await save_campaign(
-        user_id=msg.from_user.id,
+        owner_id=msg.from_user.id,
         name=data["name"],
         text=data["text"],
-        media=data.get("media"),
-        groups=data["groups"],                 # list of usernames (no @)
-        accounts=data["accounts"],             # "/all" or "1,2,3"
-        delay_groups=data["delay_groups"],
-        delay_messages=delay_messages
+        media_path=data.get("media"),       # FIX: was "media", correct key is "media_path"
+        target_groups=data["groups"],        # FIX: was "groups", correct key is "target_groups"
+        accounts_used=data["accounts"],      # FIX: was "accounts", correct key is "accounts_used"
+        delay_group=data["delay_groups"],    # FIX: was "delay_groups", correct key is "delay_group"
+        delay_msg=delay_messages,            # FIX: was "delay_messages", correct key is "delay_msg"
     )
 
-    await msg.answer("✅ Campaign saved and activated!")
-    # 🚀 start immediately in background
+    await msg.answer("✅ Campaign saved and started!")
     asyncio.create_task(schedule_campaign(campaign_id))
     await state.clear()
-    
