@@ -1,67 +1,91 @@
+# dispatcher.py — full fixed file
+
 import asyncio
-from telethon.sync import TelegramClient
+from datetime import datetime
+from telethon import TelegramClient           # FIX: async import, not telethon.sync
 from telethon.sessions import StringSession
+from telethon.errors import FloodWaitError
 from config import API_ID, API_HASH
 from database import db
 
 accounts_col = db.accounts
-logs_col = db.logs
+logs_col     = db.logs
+
 
 async def dispatch_campaign(campaign):
-    groups = campaign["target_groups"]
-    text = campaign["text"]
-    media = campaign["media_path"]
-    account_ids = campaign["accounts_used"]
-    delay_group = campaign["interval_between_groups"]
-    delay_msg = campaign["interval_between_messages"]
+    groups       = campaign["target_groups"]
+    text         = campaign.get("text", "")
+    media        = campaign.get("media_path")
+    account_ids  = campaign["accounts_used"]        # list of phones or "/all"
+    delay_group  = campaign["interval_between_groups"]
+    delay_msg    = campaign["interval_between_messages"]
+    forward_from = campaign.get("forward_from")
 
-    # For now, rotate between accounts (one per group)
-    account_cursor = accounts_col.find({"_id": {"$in": account_ids}})
-    accounts = await account_cursor.to_list(100)
+    # FIX: query by phone (string), not _id — accounts_used stores phone numbers
+    if account_ids == "/all":
+        accounts = await accounts_col.find(
+            {"owner_id": campaign["owner_id"]}
+        ).to_list(100)
+    else:
+        phones = [p.strip() for p in account_ids.split(",") if p.strip()]
+        accounts = await accounts_col.find(
+            {"phone": {"$in": phones}}
+        ).to_list(100)
 
-    for i, group in enumerate(groups):
-        acc_index = i % len(accounts)
-        acc = accounts[acc_index]
+    if not accounts:
+        print(f"[{campaign['name']}] No accounts found.")
+        return
+
+    for acc in accounts:
+        # FIX: async TelegramClient instead of sync
+        client = TelegramClient(StringSession(acc["session_string"]), API_ID, API_HASH)
+        await client.connect()
 
         try:
-            client = TelegramClient(StringSession(acc["session_string"]), API_ID, API_HASH)
-            await client.connect()
-
             if not await client.is_user_authorized():
-                await client.disconnect()
+                print(f"[{campaign['name']}] Account {acc['phone']} not authorized, skipping.")
                 continue
 
-            if media:
-                await client.send_file(group, media, caption=text)
-            else:
-                await client.send_message(group, text)
+            for group in groups:
+                try:
+                    if forward_from:
+                        parts    = forward_from.split("/")
+                        src_chat = parts[-2]
+                        msg_id   = int(parts[-1])
+                        await client.forward_messages(
+                            entity=group, messages=msg_id, from_peer=src_chat
+                        )
+                    elif media:
+                        await client.send_file(group, media, caption=text)
+                    else:
+                        await client.send_message(group, text)
 
-            await logs_col.insert_one({
-    "campaign": campaign["name"],
-    "group": group,
-    "account": acc["phone"],
-    "account_owner": campaign["owner_id"],  # 👈
-    "timestamp": datetime.utcnow(),
-    "status": "failed",
-    "error": str(e)
-})
-            
-            })
+                    # FIX: correct log for success (was logging "failed" status on success)
+                    await logs_col.insert_one({
+                        "campaign":      campaign["name"],
+                        "group":         group,
+                        "account":       acc["phone"],
+                        "account_owner": campaign["owner_id"],
+                        "timestamp":     datetime.utcnow(),
+                        "status":        "success"
+                    })
+                    await asyncio.sleep(delay_msg)
+                    await asyncio.sleep(delay_group)
 
-            await client.disconnect()
+                except FloodWaitError as e:
+                    print(f"[{campaign['name']}] FloodWait {e.seconds}s on {group}")
+                    await asyncio.sleep(e.seconds + 3)
 
-        except Exception as e:
-            await logs_col.insert_one({
-    "campaign": campaign["name"],
-    "group": group,
-    "account": acc["phone"],
-    "account_owner": campaign["owner_id"],  # 👈
-    "timestamp": datetime.utcnow(),
-    "status": "failed",
-    "error": str(e)
-})
-                
-            })
+                except Exception as e:
+                    await logs_col.insert_one({
+                        "campaign":      campaign["name"],
+                        "group":         group,
+                        "account":       acc["phone"],
+                        "account_owner": campaign["owner_id"],
+                        "timestamp":     datetime.utcnow(),
+                        "status":        "failed",
+                        "error":         str(e)
+                    })
 
-        await asyncio.sleep(delay_group)
-          
+        finally:
+            await client.disconnect()    # FIX: always disconnect
