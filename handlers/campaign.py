@@ -1,8 +1,10 @@
+# handlers/campaign.py  — full fixed file
+
 from aiogram import Router, types, F
 from aiogram.fsm.context import FSMContext
 from aiogram.filters import Command
 from aiogram.fsm.state import StatesGroup, State
-from services.campaigns import save_campaign   # FIX: import from services, not database.db
+from services.campaigns import save_campaign   # FIX: was "from database.db import save_campaign"
 from handlers.message import schedule_campaign
 import asyncio
 
@@ -68,38 +70,36 @@ async def step_accounts(msg: types.Message, state: FSMContext):
 
 @router.message(CampaignWizard.delay_groups)
 async def step_delay_groups(msg: types.Message, state: FSMContext):
-    # FIX: validate integer input
     try:
         await state.update_data(delay_groups=int(msg.text))
     except ValueError:
-        await msg.answer("⚠️ Please enter a valid number of seconds:")
+        await msg.answer("⚠️ Please enter a valid number:")
         return
     await state.set_state(CampaignWizard.delay_messages)
     await msg.answer("⏳ Enter delay between messages in a group (seconds):")
 
 @router.message(CampaignWizard.delay_messages)
 async def step_delay_messages(msg: types.Message, state: FSMContext):
-    # FIX: validate integer input
     try:
         delay_messages = int(msg.text)
     except ValueError:
-        await msg.answer("⚠️ Please enter a valid number of seconds:")
+        await msg.answer("⚠️ Please enter a valid number:")
         return
 
     data = await state.get_data()
 
-    # FIX: use correct parameter names matching services/campaigns.py save_campaign signature
+    # FIX: corrected all argument names to match services/campaigns.py signature
     campaign_id = await save_campaign(
         owner_id=msg.from_user.id,
         name=data["name"],
         text=data["text"],
-        media_path=data.get("media"),       # FIX: was "media", correct key is "media_path"
-        target_groups=data["groups"],        # FIX: was "groups", correct key is "target_groups"
-        accounts_used=data["accounts"],      # FIX: was "accounts", correct key is "accounts_used"
-        delay_group=data["delay_groups"],    # FIX: was "delay_groups", correct key is "delay_group"
-        delay_msg=delay_messages,            # FIX: was "delay_messages", correct key is "delay_msg"
+        media_path=data.get("media"),
+        target_groups=data["groups"],
+        accounts_used=data["accounts"],
+        delay_group=data["delay_groups"],
+        delay_msg=delay_messages,
     )
 
-    await msg.answer("✅ Campaign saved and started!")
+    await msg.answer("✅ Campaign saved and activated!")
     asyncio.create_task(schedule_campaign(campaign_id))
     await state.clear()
