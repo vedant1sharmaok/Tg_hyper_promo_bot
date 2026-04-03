@@ -1,50 +1,41 @@
+# handlers/message.py — full fixed file
+
 import asyncio
 from typing import List
-from database.db import get_all_active_campaigns, get_campaign_by_id
-from services.accounts import get_accounts_for_campaign
-from services.sender import send_message_with_account
+from services.campaigns import get_active_campaigns   # FIX: correct import
+from services.accounts import get_user_accounts       # FIX: use existing function
+from services.dispatcher import dispatch_campaign     # FIX: use existing dispatcher
 
 # Preserved: resume on startup
 async def schedule_existing_campaigns():
-    campaigns = await get_all_active_campaigns()
+    campaigns = await get_active_campaigns()
     for c in campaigns:
-        # fire-and-forget each campaign
-        asyncio.create_task(schedule_campaign(c["id"]))
+        asyncio.create_task(schedule_campaign(str(c["_id"])))
 
 # Preserved: run a single campaign
-async def schedule_campaign(campaign_id: int):
-    campaign = await get_campaign_by_id(campaign_id)
+async def schedule_campaign(campaign_id):
+    from services.campaigns import get_active_campaigns
+    from bson import ObjectId
+    from database import db
+
+    # FIX: fetch campaign directly from DB using _id
+    campaign = await db.campaigns.find_one({"_id": ObjectId(campaign_id)})
     if not campaign:
+        print(f"[campaign:{campaign_id}] Not found.")
         return
 
-    text: str = campaign["text"]
-    media = campaign.get("media")  # Telegram file_id or None
-    delay_groups: int = int(campaign.get("delay_groups", 10))
-    delay_messages: int = int(campaign.get("delay_messages", 15))
+    # FIX: use correct DB field names matching what save_campaign stores
+    accounts_used = campaign.get("accounts_used", "/all")
 
-    # groups may be list or comma-separated string; normalize
-    groups_raw = campaign["groups"]
-    if isinstance(groups_raw, str):
-        groups: List[str] = [g.strip().lstrip("@") for g in groups_raw.split(",") if g.strip()]
+    if accounts_used == "/all":
+        accounts = await get_user_accounts(campaign["owner_id"])
     else:
-        groups = [g.strip().lstrip("@") for g in groups_raw]
+        ids = [a.strip() for a in accounts_used.split(",") if a.strip()]
+        accounts = await db.accounts.find({"phone": {"$in": ids}}).to_list(100)
 
-    accounts = await get_accounts_for_campaign(campaign_id)
     if not accounts:
         print(f"[campaign:{campaign_id}] No accounts available.")
         return
 
-    for group in groups:
-        for acc in accounts:
-            try:
-                await send_message_with_account(
-                    session_string=acc["session_string"],
-                    target_username=group,
-                    text=text,
-                    media_file_id=media
-                )
-            except Exception as e:
-                print(f"[campaign:{campaign_id}] send error in @{group} with acc {acc.get('id')} -> {e}")
-            await asyncio.sleep(delay_messages)
-        await asyncio.sleep(delay_groups)
-  
+    # FIX: pass the full campaign dict — dispatch_campaign reads correct field names
+    await dispatch_campaign(campaign)
