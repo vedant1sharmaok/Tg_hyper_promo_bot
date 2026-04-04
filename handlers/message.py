@@ -1,41 +1,46 @@
-# handlers/message.py — full fixed file
-
 import asyncio
-from typing import List
-from services.campaigns import get_active_campaigns   # FIX: correct import
-from services.accounts import get_user_accounts       # FIX: use existing function
-from services.dispatcher import dispatch_campaign     # FIX: use existing dispatcher
+import logging
+from bson import ObjectId
+from services.campaigns import get_active_campaigns
+from services.accounts import get_user_accounts
+from services.dispatcher import dispatch_campaign
+from database import db
 
-# Preserved: resume on startup
+logger = logging.getLogger("handlers.message")
+
+
 async def schedule_existing_campaigns():
+    """Called on startup — resumes all active campaigns and registers their tasks."""
+    from campaign_tasks import task_registry
     campaigns = await get_active_campaigns()
+    logger.info(f"Resuming {len(campaigns)} active campaigns on startup")
     for c in campaigns:
-        asyncio.create_task(schedule_campaign(str(c["_id"])))
+        cid  = str(c["_id"])
+        task = asyncio.create_task(schedule_campaign(cid))
+        task_registry.register(cid, task)
 
-# Preserved: run a single campaign
-async def schedule_campaign(campaign_id):
-    from services.campaigns import get_active_campaigns
-    from bson import ObjectId
-    from database import db
 
-    # FIX: fetch campaign directly from DB using _id
-    campaign = await db.campaigns.find_one({"_id": ObjectId(campaign_id)})
+async def schedule_campaign(campaign_id: str):
+    """Fetch and run a single campaign by its _id string."""
+    try:
+        campaign = await db.campaigns.find_one({"_id": ObjectId(campaign_id)})
+    except Exception as e:
+        logger.error(f"schedule_campaign: could not fetch {campaign_id}: {e}")
+        return
+
     if not campaign:
-        print(f"[campaign:{campaign_id}] Not found.")
+        logger.warning(f"schedule_campaign: campaign {campaign_id} not found")
         return
 
-    # FIX: use correct DB field names matching what save_campaign stores
-    accounts_used = campaign.get("accounts_used", "/all")
-
-    if accounts_used == "/all":
-        accounts = await get_user_accounts(campaign["owner_id"])
-    else:
-        ids = [a.strip() for a in accounts_used.split(",") if a.strip()]
-        accounts = await db.accounts.find({"phone": {"$in": ids}}).to_list(100)
-
-    if not accounts:
-        print(f"[campaign:{campaign_id}] No accounts available.")
+    if campaign.get("status") not in ("active",):
+        logger.info(f"schedule_campaign: {campaign_id} status is '{campaign.get('status')}', skipping.")
         return
 
-    # FIX: pass the full campaign dict — dispatch_campaign reads correct field names
-    await dispatch_campaign(campaign)
+    logger.info(f"schedule_campaign: starting '{campaign.get('name')}' ({campaign_id})")
+
+    try:
+        await dispatch_campaign(campaign)
+    except asyncio.CancelledError:
+        logger.info(f"schedule_campaign: task for {campaign_id} was cancelled.")
+    except Exception as e:
+        logger.error(f"schedule_campaign: dispatch error for {campaign_id}: {e}", exc_info=True)
