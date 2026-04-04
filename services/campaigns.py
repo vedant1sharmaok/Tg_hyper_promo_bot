@@ -1,7 +1,9 @@
 from database import db
 from datetime import datetime
+from bson import ObjectId
 
 campaigns_col = db.campaigns
+
 
 async def save_campaign(
     owner_id,
@@ -15,30 +17,42 @@ async def save_campaign(
     forward_from: str | None = None
 ):
     doc = {
-        "owner_id": owner_id,
-        "name": name,
-        "text": text,
-        "media_path": media_path,
-        "target_groups": target_groups,
-        "accounts_used": accounts_used,
-        "interval_between_groups": delay_group,
+        "owner_id":                  owner_id,
+        "name":                      name,
+        "text":                      text,
+        "media_path":                media_path,
+        "target_groups":             target_groups,
+        "accounts_used":             accounts_used,
+        "interval_between_groups":   delay_group,
         "interval_between_messages": delay_msg,
-        "forward_from": forward_from,
-        "status": "active",
-        "created_at": datetime.utcnow()
+        "forward_from":              forward_from,
+        "status":                    "active",
+        "created_at":                datetime.utcnow(),
     }
     result = await campaigns_col.insert_one(doc)
-    return result.inserted_id   # ✅ return ID so we can start instantly
+    return result.inserted_id
+
 
 async def get_user_campaigns(user_id):
     return await campaigns_col.find({"owner_id": user_id}).to_list(100)
 
-async def update_campaign_status(user_id, name, new_status):
+
+async def count_user_campaigns(user_id) -> int:
+    return await campaigns_col.count_documents({"owner_id": user_id})
+
+
+async def update_campaign_status(user_id, name: str, new_status: str):
+    """Update by owner + name (kept for backwards compat)."""
     await campaigns_col.update_one(
         {"owner_id": user_id, "name": name},
         {"$set": {"status": new_status}}
     )
 
+
+async def delete_campaign(campaign_id: str):
+    """Permanently delete a campaign by its _id string."""
+    await campaigns_col.delete_one({"_id": ObjectId(campaign_id)})
+
+
 async def get_active_campaigns():
     return await campaigns_col.find({"status": "active"}).to_list(200)
-    
