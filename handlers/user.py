@@ -1,32 +1,11 @@
 import logging
 from aiogram import Router, types, F
 from aiogram.filters import Command
-from database import users_col
 from aiogram.utils.keyboard import InlineKeyboardBuilder
+from database import users_col
 
 router = Router()
 logger = logging.getLogger("handlers.user")
-
-# FIX: /language was defined TWICE — second definition silently broke the first
-@router.message(Command("language"))
-async def language_cmd(msg: types.Message):
-    logger.info(f"User {msg.from_user.id} opened language selector")
-    kb = InlineKeyboardBuilder()
-    kb.button(text="🇬🇧 English", callback_data="lang_en")
-    kb.button(text="🇮🇳 हिन्दी",   callback_data="lang_hi")
-    await msg.answer("🌐 Choose your language:", reply_markup=kb.as_markup())
-
-@router.callback_query(F.data.startswith("lang_"))
-async def set_lang(call: types.CallbackQuery):
-    lang_code = call.data.split("_")[1]
-    logger.info(f"User {call.from_user.id} set language to {lang_code}")
-    await users_col.update_one(
-        {"telegram_id": call.from_user.id},
-        {"$set": {"language": lang_code}},
-        upsert=True
-    )
-    await call.message.edit_text("✅ Language updated.")
-    await call.answer()
 
 @router.message(Command("start"))
 async def start_cmd(msg: types.Message):
@@ -40,10 +19,17 @@ async def start_cmd(msg: types.Message):
             "is_admin":    False,
         })
         logger.info(f"New user registered: {msg.from_user.id}")
+
     await msg.answer(
         "👋 <b>Welcome to TG Hyper Promo Bot!</b>\n\n"
         "Use /help to see all available commands."
     )
+
+    # Automatically show language selector on /start
+    kb = InlineKeyboardBuilder()
+    kb.button(text="🇬🇧 English", callback_data="lang_en")
+    kb.button(text="🇮🇳 हिन्दी",   callback_data="lang_hi")
+    await msg.answer("🌐 Choose your language:", reply_markup=kb.as_markup())
 
 @router.message(Command("help"))
 async def help_cmd(msg: types.Message):
@@ -64,6 +50,26 @@ async def help_cmd(msg: types.Message):
         "/backup_sessions — Backup sessions\n"
         "/export_campaigns — Export campaigns\n"
     )
+
+@router.message(Command("language"))
+async def language_cmd(msg: types.Message):
+    logger.info(f"User {msg.from_user.id} opened language selector")
+    kb = InlineKeyboardBuilder()
+    kb.button(text="🇬🇧 English", callback_data="lang_en")
+    kb.button(text="🇮🇳 हिन्दी",   callback_data="lang_hi")
+    await msg.answer("🌐 Choose your language:", reply_markup=kb.as_markup())
+
+@router.callback_query(F.data.startswith("lang_"))
+async def set_lang(call: types.CallbackQuery):
+    lang_code = call.data.split("_")[1]
+    logger.info(f"User {call.from_user.id} set language to {lang_code}")
+    await users_col.update_one(
+        {"telegram_id": call.from_user.id},
+        {"$set": {"language": lang_code}},
+        upsert=True
+    )
+    await call.message.edit_text("✅ Language updated.")
+    await call.answer()
 
 def register_user_handlers(dp):
     dp.include_router(router)
