@@ -13,6 +13,11 @@ logs_col     = db.logs
 
 
 async def dispatch_campaign(campaign):
+    """
+    Send a campaign to all its target groups using the assigned accounts.
+    Checks campaign status in DB before each group — stops immediately if
+    status is changed to 'paused' or 'stopped' while running.
+    """
     groups       = campaign["target_groups"]
     text         = campaign.get("text", "")
     media        = campaign.get("media_path")
@@ -20,9 +25,9 @@ async def dispatch_campaign(campaign):
     delay_group  = int(campaign.get("interval_between_groups", 10))
     delay_msg    = int(campaign.get("interval_between_messages", 15))
     forward_from = campaign.get("forward_from")
+    campaign_id  = campaign["_id"]
 
-    # FIX: accounts_used is stored as string "/all" or "phone1,phone2"
-    # MongoDB $in requires a list — convert it here
+    # Resolve accounts list
     if account_ids == "/all":
         accounts = await accounts_col.find(
             {"owner_id": campaign["owner_id"]}
@@ -61,6 +66,17 @@ async def dispatch_campaign(campaign):
                 continue
 
             for group in groups:
+
+                # ── Status check before every group send ──────────────────────
+                current = await db.campaigns.find_one({"_id": campaign_id}, {"status": 1})
+                if not current:
+                    logger.warning(f"[{campaign['name']}] Campaign deleted mid-run, stopping.")
+                    return
+                if current.get("status") in ("paused", "stopped"):
+                    logger.info(f"[{campaign['name']}] Status is '{current['status']}', halting dispatch.")
+                    return
+                # ─────────────────────────────────────────────────────────────
+
                 try:
                     if forward_from:
                         parts    = forward_from.strip("/").split("/")
@@ -80,7 +96,7 @@ async def dispatch_campaign(campaign):
                         "account":       acc["phone"],
                         "account_owner": campaign["owner_id"],
                         "timestamp":     datetime.utcnow(),
-                        "status":        "success"
+                        "status":        "success",
                     })
                     logger.info(f"[{campaign['name']}] ✅ Sent to @{group} via {acc['phone']}")
                     await asyncio.sleep(delay_msg)
@@ -89,6 +105,10 @@ async def dispatch_campaign(campaign):
                 except FloodWaitError as e:
                     logger.warning(f"[{campaign['name']}] FloodWait {e.seconds}s on @{group}")
                     await asyncio.sleep(e.seconds + 5)
+
+                except asyncio.CancelledError:
+                    logger.info(f"[{campaign['name']}] Task cancelled during @{group} send.")
+                    raise
 
                 except Exception as e:
                     logger.error(f"[{campaign['name']}] ❌ Failed @{group}: {e}")
@@ -99,8 +119,12 @@ async def dispatch_campaign(campaign):
                         "account_owner": campaign["owner_id"],
                         "timestamp":     datetime.utcnow(),
                         "status":        "failed",
-                        "error":         str(e)
+                        "error":         str(e),
                     })
+
+        except asyncio.CancelledError:
+            logger.info(f"[{campaign['name']}] Dispatch task was cancelled.")
+            raise
 
         except Exception as e:
             logger.error(f"[{campaign['name']}] Account {acc['phone']} connection error: {e}")
