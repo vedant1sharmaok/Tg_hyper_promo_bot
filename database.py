@@ -1,33 +1,32 @@
+import logging
+import os
 from motor.motor_asyncio import AsyncIOMotorClient
 from dotenv import load_dotenv
-import os
 
-# Load environment variables from .env file
 load_dotenv()
+logger = logging.getLogger("database")
 
-# Get MongoDB URI from environment variables
+# FIX: was MONGO_URI in old version, now unified to MONGODB_URI
 MONGODB_URI = os.getenv("MONGODB_URI")
 
 if not MONGODB_URI:
+    logger.critical("MONGODB_URI is missing in .env")
     raise ValueError("MONGODB_URI is missing in .env file.")
 
-# Create an asynchronous MongoDB client
-mongo_client = AsyncIOMotorClient(MONGODB_URI)
+logger.info("Connecting to MongoDB...")
+mongo_client  = AsyncIOMotorClient(MONGODB_URI)
+db            = mongo_client.tgPromoDB
 
-# Explicitly set the default database (replace 'tgPromoDB' with your actual database name)
-db = mongo_client.tgPromoDB  # Replace 'tgPromoDB' with your actual MongoDB database name
-
-# Define collections
-users_col = db.users
+users_col     = db.users
 campaigns_col = db.campaigns
-accounts_col = db.accounts
-logs_col = db.logs
+accounts_col  = db.accounts
+logs_col      = db.logs
 
-# Optionally: Test MongoDB connection
 async def test_mongo_connection():
     try:
-        # Send a ping to the MongoDB server
         await db.command("ping")
-        print("Successfully connected to MongoDB Atlas")
+        logger.info("MongoDB connection successful")
+        return True
     except Exception as e:
-        print(f"Failed to connect to MongoDB: {e}")
+        logger.error(f"MongoDB connection failed: {e}")
+        return False
