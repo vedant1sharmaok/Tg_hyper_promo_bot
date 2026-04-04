@@ -1,4 +1,5 @@
 import logging
+import asyncio
 from aiogram import Router, types
 from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
@@ -45,15 +46,13 @@ async def get_phone(msg: types.Message, state: FSMContext):
 
     await msg.answer("⏳ Connecting to Telegram, please wait up to 30 seconds...")
 
+    client = None
     try:
         from telethon import TelegramClient
         from telethon.sessions import StringSession
         from telethon.network import ConnectionTcpFull
         from config import API_ID, API_HASH
-        import asyncio
 
-        # FIX: use ConnectionTcpFull explicitly + short timeout + retries
-        # This avoids the silent hang after DC migration
         client = TelegramClient(
             StringSession(),
             API_ID,
@@ -68,12 +67,12 @@ async def get_phone(msg: types.Message, state: FSMContext):
         logger.info(f"Connecting Telethon client for {phone}...")
         await client.connect()
 
-        if not await client.is_connected():
+        # FIX: is_connected() is NOT async — no await
+        if not client.is_connected():
             raise Exception("Could not connect to Telegram servers.")
 
         logger.info(f"Telethon connected for {phone}, sending code request...")
 
-        # FIX: wrap send_code_request in asyncio.wait_for with hard timeout
         sent = await asyncio.wait_for(
             client.send_code_request(phone),
             timeout=30
@@ -89,18 +88,18 @@ async def get_phone(msg: types.Message, state: FSMContext):
         await state.set_state(LoginState.waiting_for_otp)
         await msg.answer(
             "📩 OTP sent to your Telegram!\n\n"
-            "Enter the code below. If it looks like <code>1 2 3 4 5</code> enter it as <code>12345</code>:"
+            "Enter the code below.\n"
+            "If it looks like <code>1 2 3 4 5</code> enter it as <code>12345</code>:"
         )
 
     except Exception as e:
         logger.error(f"send_code_request failed for {phone}: {e}", exc_info=True)
-        # Clean up client if it was created
         try:
-            client = user_login_data.pop(uid, {}).get("client")
             if client:
                 await client.disconnect()
         except Exception:
             pass
+        user_login_data.pop(uid, None)
         await msg.answer(
             f"❌ Failed to send OTP.\n\n"
             f"Error: <code>{e}</code>\n\n"
