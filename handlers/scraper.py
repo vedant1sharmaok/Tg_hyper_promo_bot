@@ -1,62 +1,60 @@
-import asyncio
-import logging
-from typing import List
-from bson import ObjectId
-from services.campaigns import get_active_campaigns
+from aiogram import Router, types, F
+from aiogram.filters import Command
+from services.group_scraper import search_public_groups
 from services.accounts import get_user_accounts
-from services.dispatcher import dispatch_campaign
-from database import db
+from telethon import TelegramClient
+from telethon.sessions import StringSession
+from config import API_ID, API_HASH
 
-logger = logging.getLogger("handlers.message")
-
-
-async def schedule_existing_campaigns():
-    """Called on startup to resume all active campaigns."""
-    try:
-        campaigns = await get_active_campaigns()
-        logger.info(f"Resuming {len(campaigns)} active campaigns on startup")
-        for c in campaigns:
-            asyncio.create_task(schedule_campaign(str(c["_id"])))
-    except Exception as e:
-        logger.error(f"schedule_existing_campaigns error: {e}")
+router = Router()
 
 
-async def schedule_campaign(campaign_id):
-    """Run a single campaign by its DB _id string."""
-    try:
-        campaign = await db.campaigns.find_one({"_id": ObjectId(campaign_id)})
-    except Exception as e:
-        logger.error(f"Could not fetch campaign {campaign_id}: {e}")
-        return
-
-    if not campaign:
-        logger.warning(f"Campaign {campaign_id} not found in DB")
-        return
-
-    logger.info(f"Starting campaign: {campaign.get('name')} (id={campaign_id})")
-
-    # FIX: accounts_used may be "/all" or "phone1,phone2" string
-    # resolve to list before passing to dispatcher
-    accounts_used = campaign.get("accounts_used", "/all")
-
-    if accounts_used == "/all":
-        accounts = await get_user_accounts(campaign["owner_id"])
-    else:
-        if isinstance(accounts_used, str):
-            phones = [p.strip() for p in accounts_used.split(",") if p.strip()]
-        else:
-            phones = accounts_used
-
-        accounts = await db.accounts.find(
-            {"phone": {"$in": phones}}
-        ).to_list(100)
-
+@router.message(Command("scrape_groups"))
+async def scrape_groups(msg: types.Message):
+    accounts = await get_user_accounts(msg.from_user.id)
     if not accounts:
-        logger.warning(f"Campaign {campaign_id}: no accounts available, aborting")
-        return
+        return await msg.answer("🔐 You must add an account first using /add_account")
 
+    session = accounts[0]["session_string"]
+    await msg.answer("🔎 Enter keyword to search public groups:")
+
+    @router.message()
+    async def keyword_response(m: types.Message):
+        keyword = m.text.strip()
+        await m.answer(f"🔍 Searching for public groups with '{keyword}'...")
+
+        try:
+            groups = await search_public_groups(session, keyword)
+            if not groups:
+                return await m.answer("❌ No groups found or not accessible.")
+
+            text = "🔎 Found Groups:\n\n"
+            for i, g in enumerate(groups, 1):
+                text += f"{i}. {g['name']} (@{g['username']}) — 👥 {g['members']} members\n"
+
+            await m.answer(text + "\nReply with group numbers (comma-separated) to save.")
+
+            @router.message()
+            async def select_groups(m2: types.Message):
+                try:
+                    nums = [int(n.strip()) for n in m2.text.split(",")]
+                    selected = [groups[n - 1]["username"] for n in nums]
+                    await m2.answer(f"✅ Selected: {', '.join(selected)}\nYou can now add them to a campaign.")
+                except Exception:
+                    await m2.answer("⚠️ Invalid input. Try numbers separated by commas (e.g., 1, 3, 4)")
+
+        except Exception as e:
+            await m.answer(f"⚠️ Error: {str(e)}")
+
+
+async def validate_group_reach(session_str: str, group_username: str) -> bool:
+    """Check if the given session can access the specified group/channel."""
+    client = TelegramClient(StringSession(session_str), API_ID, API_HASH)
+    await client.connect()
     try:
-        await dispatch_campaign(campaign)
-        logger.info(f"Campaign {campaign.get('name')} completed")
-    except Exception as e:
-        logger.error(f"Campaign {campaign_id} dispatch error: {e}", exc_info=True)
+        await client.get_entity(group_username)
+        return True
+    except Exception:
+        return False
+    finally:
+        await client.disconnect()
