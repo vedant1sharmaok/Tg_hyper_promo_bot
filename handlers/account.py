@@ -3,13 +3,10 @@ from aiogram import Router, types
 from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import StatesGroup, State
-from api.clients.telethon_client import login_with_otp, login_with_string_session
 from services.accounts import save_account, get_user_accounts, remove_account
 
 router = Router()
-logger = logging.getLogger(__name__)
-
-# ── State definitions ────────────────────────────────────────────────────────
+logger = logging.getLogger("handlers.account")
 
 class AccountStates(StatesGroup):
     waiting_for_session = State()
@@ -20,62 +17,105 @@ class LoginState(StatesGroup):
     waiting_for_otp      = State()
     waiting_for_password = State()
 
-# FIX: separate state class for removal so it doesn't collide with LoginState
 class RemoveState(StatesGroup):
     waiting_for_phone = State()
 
-# In-memory: {user_id: {"phone": ..., "client": ..., "phone_code_hash": ...}}
 user_login_data: dict = {}
 
 
-# ── /add_account  (OTP flow) ─────────────────────────────────────────────────
+# ── /add_account ──────────────────────────────────────────────────────────────
 
 @router.message(Command("add_account"))
 async def start_login(msg: types.Message, state: FSMContext):
-    await msg.answer("📱 Enter your phone number (with country code):")
     await state.set_state(LoginState.waiting_for_phone)
+    await msg.answer("📱 Enter your phone number with country code:\nExample: <code>+919876543210</code>")
 
 
 @router.message(LoginState.waiting_for_phone)
 async def get_phone(msg: types.Message, state: FSMContext):
     phone = msg.text.strip()
+    uid   = msg.from_user.id
+    logger.info(f"User {uid} entered phone: {phone}")
 
     from services.accounts import check_duplicate_account
-    if await check_duplicate_account(msg.from_user.id, phone):
+    if await check_duplicate_account(uid, phone):
         await msg.answer("❌ This account is already linked.")
         await state.clear()
         return
 
-    # FIX: actually connect and call send_code_request so Telegram sends the OTP
+    await msg.answer("⏳ Connecting to Telegram, please wait up to 30 seconds...")
+
     try:
         from telethon import TelegramClient
         from telethon.sessions import StringSession
+        from telethon.network import ConnectionTcpFull
         from config import API_ID, API_HASH
+        import asyncio
 
-        client = TelegramClient(StringSession(), API_ID, API_HASH)
+        # FIX: use ConnectionTcpFull explicitly + short timeout + retries
+        # This avoids the silent hang after DC migration
+        client = TelegramClient(
+            StringSession(),
+            API_ID,
+            API_HASH,
+            connection=ConnectionTcpFull,
+            connection_retries=2,
+            retry_delay=3,
+            timeout=30,
+            request_retries=2,
+        )
+
+        logger.info(f"Connecting Telethon client for {phone}...")
         await client.connect()
-        sent = await client.send_code_request(phone)
 
-        user_login_data[msg.from_user.id] = {
-            "phone": phone,
-            "client": client,
+        if not await client.is_connected():
+            raise Exception("Could not connect to Telegram servers.")
+
+        logger.info(f"Telethon connected for {phone}, sending code request...")
+
+        # FIX: wrap send_code_request in asyncio.wait_for with hard timeout
+        sent = await asyncio.wait_for(
+            client.send_code_request(phone),
+            timeout=30
+        )
+
+        user_login_data[uid] = {
+            "phone":           phone,
+            "client":          client,
             "phone_code_hash": sent.phone_code_hash,
         }
 
+        logger.info(f"OTP sent successfully to {phone}")
         await state.set_state(LoginState.waiting_for_otp)
-        await msg.answer("📩 OTP sent! Enter the code you received on Telegram:")
+        await msg.answer(
+            "📩 OTP sent to your Telegram!\n\n"
+            "Enter the code below. If it looks like <code>1 2 3 4 5</code> enter it as <code>12345</code>:"
+        )
+
     except Exception as e:
-        logger.error(f"send_code_request failed for {phone}: {e}")
-        await msg.answer(f"❌ Failed to send OTP: {e}")
+        logger.error(f"send_code_request failed for {phone}: {e}", exc_info=True)
+        # Clean up client if it was created
+        try:
+            client = user_login_data.pop(uid, {}).get("client")
+            if client:
+                await client.disconnect()
+        except Exception:
+            pass
+        await msg.answer(
+            f"❌ Failed to send OTP.\n\n"
+            f"Error: <code>{e}</code>\n\n"
+            "Please check your phone number and try again."
+        )
         await state.clear()
 
 
 @router.message(LoginState.waiting_for_otp)
 async def get_otp(msg: types.Message, state: FSMContext):
-    otp = msg.text.strip()
+    otp = msg.text.strip().replace(" ", "")
     uid = msg.from_user.id
-    data = user_login_data.get(uid)
+    logger.info(f"User {uid} entered OTP")
 
+    data = user_login_data.get(uid)
     if not data:
         await msg.answer("⚠️ Session expired. Please use /add_account again.")
         await state.clear()
@@ -87,42 +127,51 @@ async def get_otp(msg: types.Message, state: FSMContext):
 
     try:
         await client.sign_in(phone, otp, phone_code_hash=phone_code_hash)
+
     except Exception as e:
         err = str(e)
-        if "SessionPasswordNeeded" in err or "two-step" in err.lower():
-            # FIX: don't clear state — move to password step
+        if "SessionPasswordNeeded" in err or "Two-step" in err:
             await state.set_state(LoginState.waiting_for_password)
-            await msg.answer("🔐 2FA is enabled. Enter your password:")
+            await msg.answer("🔐 2FA is enabled. Enter your 2FA password:")
             return
         elif "PHONE_CODE_INVALID" in err:
-            # FIX: keep state so user can retry
             await msg.answer("❌ Incorrect OTP. Please try again:")
             return
+        elif "PHONE_CODE_EXPIRED" in err:
+            await msg.answer("❌ OTP expired. Please use /add_account to request a new one.")
+            await client.disconnect()
+            user_login_data.pop(uid, None)
+            await state.clear()
+            return
         else:
-            logger.error(f"sign_in failed for {uid}: {e}")
-            await msg.answer(f"❌ Login failed: {e}")
+            logger.error(f"sign_in failed for {uid}: {e}", exc_info=True)
+            await msg.answer(f"❌ Login failed: <code>{e}</code>")
             await client.disconnect()
             user_login_data.pop(uid, None)
             await state.clear()
             return
 
-    user       = await client.get_me()
+    user        = await client.get_me()
     session_str = client.session.save()
     await client.disconnect()
     user_login_data.pop(uid, None)
 
     await save_account(uid, session_str, user.phone, user.username or "unknown")
-    await msg.answer(f"✅ Account {user.first_name} added successfully!")
-    # FIX: only clear state AFTER success, not in finally
+    logger.info(f"Account {user.phone} added successfully for user {uid}")
+    await msg.answer(
+        f"✅ Account <b>{user.first_name}</b> "
+        f"(@{user.username or 'no username'}) added successfully!"
+    )
     await state.clear()
 
 
 @router.message(LoginState.waiting_for_password)
 async def get_2fa_password(msg: types.Message, state: FSMContext):
     password = msg.text.strip()
-    uid = msg.from_user.id
-    data = user_login_data.get(uid)
+    uid      = msg.from_user.id
+    logger.info(f"User {uid} entered 2FA password")
 
+    data = user_login_data.get(uid)
     if not data:
         await msg.answer("⚠️ Session expired. Please use /add_account again.")
         await state.clear()
@@ -135,64 +184,74 @@ async def get_2fa_password(msg: types.Message, state: FSMContext):
         session_str = client.session.save()
         await client.disconnect()
         user_login_data.pop(uid, None)
+
         await save_account(uid, session_str, user.phone, user.username or "unknown")
-        await msg.answer(f"✅ Account {user.first_name} added successfully!")
+        logger.info(f"Account {user.phone} added via 2FA for user {uid}")
+        await msg.answer(f"✅ Account <b>{user.first_name}</b> added successfully!")
+        await state.clear()
+
     except Exception as e:
-        logger.error(f"2FA failed for {uid}: {e}")
-        await msg.answer(f"❌ Wrong password. Try again:")
-        return   # keep state so user can retry password
-    await state.clear()
+        logger.error(f"2FA login failed for {uid}: {e}")
+        await msg.answer("❌ Wrong password. Try again:")
 
 
-# ── /my_accounts ─────────────────────────────────────────────────────────────
+# ── /my_accounts ──────────────────────────────────────────────────────────────
 
 @router.message(Command("my_accounts"))
 async def show_accounts(msg: types.Message):
+    logger.info(f"User {msg.from_user.id} listing accounts")
     accounts = await get_user_accounts(msg.from_user.id)
     if not accounts:
-        return await msg.answer("📭 No accounts linked yet.")
-    text = "\n".join([f"📱 {a['phone']} | @{a.get('username','unknown')}" for a in accounts])
-    await msg.answer(f"🔐 Your Accounts:\n{text}")
+        return await msg.answer("📭 No accounts linked yet. Use /add_account to add one.")
+    lines = [
+        f"📱 <code>{a['phone']}</code> | @{a.get('username', 'unknown')}"
+        for a in accounts
+    ]
+    await msg.answer(f"🔐 <b>Your Accounts ({len(accounts)}):</b>\n\n" + "\n".join(lines))
 
 
 # ── /remove_account ───────────────────────────────────────────────────────────
 
 @router.message(Command("remove_account"))
 async def remove_account_cmd(msg: types.Message, state: FSMContext):
-    await msg.answer("📱 Enter the phone number of the account you want to remove:")
-    await state.set_state(RemoveState.waiting_for_phone)   # FIX: own state, no collision
+    await state.set_state(RemoveState.waiting_for_phone)
+    await msg.answer("📱 Enter the phone number of the account to remove:")
 
 
 @router.message(RemoveState.waiting_for_phone)
 async def get_phone_for_removal(msg: types.Message, state: FSMContext):
-    phone = msg.text.strip()
+    phone  = msg.text.strip()
     result = await remove_account(msg.from_user.id, phone)
+    logger.info(f"User {msg.from_user.id} removed account {phone}: {result}")
     await msg.answer("✅ Account removed successfully." if result else "❌ Account not found.")
     await state.clear()
 
 
-# ── /add_account_session ─────────────────────────────────────────────────────
+# ── /add_account_session ──────────────────────────────────────────────────────
 
 @router.message(Command("add_account_session"))
 async def add_account_by_session(msg: types.Message, state: FSMContext):
-    await msg.answer("📱 Send your Telethon session string:")
     await state.set_state(AccountStates.waiting_for_session)
+    await msg.answer("📋 Send your Telethon session string:")
 
 
 @router.message(AccountStates.waiting_for_session)
 async def session_step(msg: types.Message, state: FSMContext):
     session_str = msg.text.strip()
+    uid         = msg.from_user.id
 
     from services.accounts import check_duplicate_account_by_session
-    if await check_duplicate_account_by_session(msg.from_user.id, session_str):
+    if await check_duplicate_account_by_session(uid, session_str):
         await msg.answer("❌ This session is already linked.")
         await state.clear()
         return
 
     await state.update_data(session=session_str)
     await msg.answer(
-        "🌐 Enter proxy in format:\n`type:host:port:username:password`\n\n"
-        "Example:\nsocks5:127.0.0.1:1080:user:pass\n\nSend `skip` to add without proxy."
+        "🌐 Enter proxy (optional):\n"
+        "<code>type:host:port:username:password</code>\n\n"
+        "Example: <code>socks5:127.0.0.1:1080:user:pass</code>\n\n"
+        "Send <b>skip</b> to continue without proxy."
     )
     await state.set_state(AccountStates.waiting_for_proxy)
 
@@ -206,12 +265,19 @@ async def proxy_step(msg: types.Message, state: FSMContext):
     if proxy_text.lower() != "skip":
         try:
             ptype, host, port, user, pw = proxy_text.split(":")
-            proxy = {"type": ptype, "addr": host, "port": int(port), "username": user, "password": pw}
+            proxy = {
+                "type":     ptype,
+                "addr":     host,
+                "port":     int(port),
+                "username": user,
+                "password": pw
+            }
         except ValueError:
-            await msg.answer("⚠️ Invalid proxy format. Please try again or send `skip`.")
+            await msg.answer("⚠️ Invalid proxy format. Try again or send <b>skip</b>:")
             return
 
     await save_account(msg.from_user.id, data["session"], "unknown", "unknown", proxy=proxy)
+    logger.info(f"User {msg.from_user.id} added account via session string")
     await msg.answer("✅ Account added with proxy!" if proxy else "✅ Account added without proxy.")
     await state.clear()
 
