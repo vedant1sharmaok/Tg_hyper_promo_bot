@@ -1,7 +1,6 @@
 import logging
 import asyncio
 import os
-import pytz
 import sys
 import filelock
 from fastapi import FastAPI
@@ -12,131 +11,193 @@ from aiogram.enums import ParseMode
 from contextlib import asynccontextmanager
 from dotenv import load_dotenv
 
-# Load environment variables
 load_dotenv()
 
-# Configure logging
+# ── Logging ───────────────────────────────────────────────────────────────────
 logging.basicConfig(
     level=logging.INFO,
-    format="%(asctime)s - %(name)s - %(levelname)s - %(message)s"
+    format="%(asctime)s | %(levelname)-8s | %(name)s | %(message)s",
+    handlers=[
+        logging.StreamHandler(sys.stdout),
+        logging.FileHandler("bot.log", encoding="utf-8"),
+    ]
 )
-logger = logging.getLogger(__name__)
+logger = logging.getLogger("main")
 
-# Initialize bot with lock mechanism
+# ── Bot init ──────────────────────────────────────────────────────────────────
 BOT_TOKEN = os.getenv("BOT_TOKEN")
 if not BOT_TOKEN:
-    raise ValueError("BOT_TOKEN is missing in .env file.")
+    logger.critical("BOT_TOKEN is missing in .env — cannot start")
+    sys.exit(1)
 
+logger.info("Initializing bot...")
 bot = Bot(token=BOT_TOKEN, parse_mode=ParseMode.HTML)
-dp = Dispatcher(storage=MemoryStorage())
+dp  = Dispatcher(storage=MemoryStorage())
 
-# Import handlers (keep your original imports)
-from handlers.user import register_user_handlers
-from handlers.admin import register_admin_handlers
-from handlers import (
-    account, campaign, logs, scraper, 
-    ai, admin_panel, import_export, session_backup
-)
-from api import api_router
-from scheduler import daily_report
+# ── Import handlers ───────────────────────────────────────────────────────────
+logger.info("Loading handlers...")
+try:
+    from handlers.user           import router as user_router
+    from handlers.admin          import router as admin_router
+    from handlers.account        import router as account_router
+    from handlers.campaign       import router as campaign_router
+    from handlers.logs           import router as logs_router
+    from handlers.scraper        import router as scraper_router
+    from handlers.ai             import router as ai_router
+    from handlers.admin_panel    import router as admin_panel_router
+    from handlers.import_export  import router as import_export_router
+    from handlers.session_backup import router as session_backup_router
+    logger.info("All handlers imported successfully")
+except Exception as e:
+    logger.critical(f"Failed to import handlers: {e}", exc_info=True)
+    sys.exit(1)
 
-# Register all handlers (keep your original registrations)
-register_user_handlers(dp)
-register_admin_handlers(dp)
-dp.include_router(account.router)
-dp.include_router(campaign.router)
-dp.include_router(logs.router)
-dp.include_router(scraper.router)
-dp.include_router(ai.router)
-dp.include_router(admin_panel.router)
-dp.include_router(import_export.router)
-dp.include_router(session_backup.router)
+# FIX: use dp.include_router() only — no register_user_handlers() which caused double registration
+dp.include_router(user_router)
+dp.include_router(admin_router)
+dp.include_router(account_router)
+dp.include_router(campaign_router)
+dp.include_router(logs_router)
+dp.include_router(scraper_router)
+dp.include_router(ai_router)
+dp.include_router(admin_panel_router)
+dp.include_router(import_export_router)
+dp.include_router(session_backup_router)
+logger.info("All routers registered")
 
-# Lock file to prevent multiple instances
+try:
+    from api import api_router
+    logger.info("API router imported")
+except Exception as e:
+    logger.warning(f"API router import failed (non-fatal): {e}")
+    api_router = None
+
+try:
+    from scheduler import daily_report
+    logger.info("Scheduler imported")
+except Exception as e:
+    logger.warning(f"Scheduler import failed (non-fatal): {e}")
+    daily_report = None
+
+# ── FastAPI lifespan ──────────────────────────────────────────────────────────
 BOT_LOCK_FILE = "/tmp/bot.lock"
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """Managed startup/shutdown with instance locking"""
     lock = filelock.FileLock(BOT_LOCK_FILE, timeout=0)
-    
     try:
-        # Try to acquire lock (will fail if another instance is running)
         lock.acquire()
         logger.info("Acquired bot instance lock")
-        
-        # Initialize bot
+
+        try:
+            from database import db
+            await db.command("ping")
+            logger.info("MongoDB connection OK")
+        except Exception as e:
+            logger.error(f"MongoDB connection FAILED: {e}")
+
         await bot.delete_webhook(drop_pending_updates=True)
+        logger.info("Webhook cleared, pending updates dropped")
+
         await set_bot_commands(bot)
-        
-        # Start background tasks
+        logger.info("Bot commands set")
+
         asyncio.create_task(run_polling())
         asyncio.create_task(scheduler_loop())
-        
+        logger.info("Polling and scheduler tasks started")
+
         yield
-        
+
     except filelock.Timeout:
-        logger.warning("Another bot instance is already running - skipping polling")
+        logger.warning("Another bot instance is already running — skipping polling")
+        yield
+    except Exception as e:
+        logger.critical(f"Lifespan startup error: {e}", exc_info=True)
         yield
     finally:
         try:
             lock.release()
             logger.info("Released bot instance lock")
-        except:
+        except Exception:
             pass
 
 app = FastAPI(lifespan=lifespan)
-app.include_router(api_router, prefix="/api")
+
+if api_router:
+    app.include_router(api_router, prefix="/api")
 
 @app.get("/health")
 async def health_check():
-    return {"status": "ok", "bot": await bot.get_me()}
+    try:
+        me = await bot.get_me()
+        logger.debug(f"Health check OK — bot: @{me.username}")
+        return {"status": "ok", "bot": me.username}
+    except Exception as e:
+        logger.error(f"Health check failed: {e}")
+        return {"status": "error", "detail": str(e)}
 
+# ── Bot commands ──────────────────────────────────────────────────────────────
 async def set_bot_commands(bot: Bot):
-    """Set bot menu commands"""
     commands = [
-        BotCommand(command="start", description="Start the bot"),
-        BotCommand(command="help", description="How it works"),
-        BotCommand(command="language", description="Choose language"),
+        BotCommand(command="start",               description="Start the bot"),
+        BotCommand(command="help",                description="How it works"),
+        BotCommand(command="add_account",         description="Add Telegram account via OTP"),
+        BotCommand(command="add_account_session", description="Add account via session string"),
+        BotCommand(command="my_accounts",         description="List linked accounts"),
+        BotCommand(command="remove_account",      description="Remove a linked account"),
+        BotCommand(command="new_campaign",        description="Create a new campaign"),
+        BotCommand(command="my_logs",             description="View your campaign logs"),
+        BotCommand(command="groups",              description="List joined groups"),
+        BotCommand(command="backup_sessions",     description="Download session backups"),
     ]
     await bot.set_my_commands(commands)
+    logger.info(f"Set {len(commands)} bot commands")
 
+# ── Scheduler loop ────────────────────────────────────────────────────────────
 async def scheduler_loop():
-    """Background task for scheduled jobs"""
     import datetime
-    IST = datetime.datetime.now().astimezone().tzinfo
+    import pytz
+    IST = pytz.timezone("Asia/Kolkata")
+    logger.info("Scheduler loop started")
     while True:
         try:
             now = datetime.datetime.now(tz=IST)
-            if now.hour == 9 and now.minute < 2:
+            if now.hour == 9 and now.minute < 2 and daily_report:
+                logger.info("Running daily report...")
                 await daily_report(bot)
                 await asyncio.sleep(120)
             await asyncio.sleep(60)
         except Exception as e:
-            logger.error(f"Scheduler error: {e}")
+            logger.error(f"Scheduler error: {e}", exc_info=True)
             await asyncio.sleep(60)
 
+# ── Polling ───────────────────────────────────────────────────────────────────
 async def run_polling():
-    """Dedicated polling function with error recovery"""
+    logger.info("Starting bot polling...")
     while True:
         try:
-            logger.info("Starting bot polling...")
-            await dp.start_polling(bot, allowed_updates=dp.resolve_used_update_types())
+            await dp.start_polling(
+                bot,
+                allowed_updates=dp.resolve_used_update_types()
+            )
         except Exception as e:
-            logger.error(f"Polling error: {e}")
-            await asyncio.sleep(5)  # Backoff before retry
+            logger.error(f"Polling crashed: {e}", exc_info=True)
+            logger.info("Retrying polling in 5s...")
+            await asyncio.sleep(5)
 
+# ── Entry point ───────────────────────────────────────────────────────────────
 if __name__ == "__main__":
     try:
         import uvicorn
+        logger.info("Starting uvicorn on port 8000")
         uvicorn.run(
-            app,
+            "main:app",
             host="0.0.0.0",
-            port=8000,
+            port=int(os.getenv("PORT", 8000)),
             workers=1,
             reload=False,
-            log_config=None
+            log_config=None,
         )
     except Exception as e:
-        logger.critical(f"Application failed: {e}")
+        logger.critical(f"Application failed to start: {e}", exc_info=True)
         sys.exit(1)
