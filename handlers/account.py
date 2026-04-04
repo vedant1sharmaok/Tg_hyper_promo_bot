@@ -1,9 +1,11 @@
 import logging
 import asyncio
-from aiogram import Router, types
+from aiogram import Router, types, F
 from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import StatesGroup, State
+from aiogram.utils.keyboard import InlineKeyboardBuilder
+from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
 from services.accounts import save_account, get_user_accounts, remove_account
 
 router = Router()
@@ -23,11 +25,50 @@ class RemoveState(StatesGroup):
 
 user_login_data: dict = {}
 
-# DC5 address for Indian numbers — skips migration entirely
 DC5_ADDRESS = "91.108.56.122"
 DC5_PORT    = 443
 DC5_ID      = 5
 
+
+# ── OTP Numpad keyboard ───────────────────────────────────────────────────────
+
+def make_numpad(current: str = "") -> InlineKeyboardMarkup:
+    """Build a numeric keypad inline keyboard showing current entered digits."""
+    builder = InlineKeyboardBuilder()
+
+    # Display current digits entered (or placeholder)
+    display = current if current else "_ _ _ _ _"
+    builder.row(InlineKeyboardButton(
+        text=f"🔢 {display}",
+        callback_data="otp_display"   # non-functional, just display
+    ))
+
+    # Digit rows
+    builder.row(
+        InlineKeyboardButton(text="1", callback_data="otp_1"),
+        InlineKeyboardButton(text="2", callback_data="otp_2"),
+        InlineKeyboardButton(text="3", callback_data="otp_3"),
+    )
+    builder.row(
+        InlineKeyboardButton(text="4", callback_data="otp_4"),
+        InlineKeyboardButton(text="5", callback_data="otp_5"),
+        InlineKeyboardButton(text="6", callback_data="otp_6"),
+    )
+    builder.row(
+        InlineKeyboardButton(text="7", callback_data="otp_7"),
+        InlineKeyboardButton(text="8", callback_data="otp_8"),
+        InlineKeyboardButton(text="9", callback_data="otp_9"),
+    )
+    builder.row(
+        InlineKeyboardButton(text="✅ Submit", callback_data="otp_submit"),
+        InlineKeyboardButton(text="0",         callback_data="otp_0"),
+        InlineKeyboardButton(text="⌫ Delete",  callback_data="otp_delete"),
+    )
+
+    return builder.as_markup()
+
+
+# ── /add_account ──────────────────────────────────────────────────────────────
 
 @router.message(Command("add_account"))
 async def start_login(msg: types.Message, state: FSMContext):
@@ -55,7 +96,7 @@ async def get_phone(msg: types.Message, state: FSMContext):
         await state.clear()
         return
 
-    await msg.answer("⏳ Connecting directly to Telegram DC5, please wait...")
+    await msg.answer("⏳ Connecting to Telegram DC5, please wait...")
 
     client = None
     try:
@@ -64,7 +105,6 @@ async def get_phone(msg: types.Message, state: FSMContext):
         from telethon.network import ConnectionTcpFull
         from config import API_ID, API_HASH
 
-        # FIX: create session pre-configured for DC5 so no migration happens
         session = StringSession()
         session.set_dc(DC5_ID, DC5_ADDRESS, DC5_PORT)
 
@@ -96,15 +136,19 @@ async def get_phone(msg: types.Message, state: FSMContext):
             "phone":           phone,
             "client":          client,
             "phone_code_hash": sent.phone_code_hash,
+            "otp_digits":      "",        # accumulates tapped digits
+            "otp_message_id":  None,      # message id of the numpad
         }
 
         logger.info(f"OTP sent successfully to {phone} via DC5")
         await state.set_state(LoginState.waiting_for_otp)
-        await msg.answer(
-            "📩 <b>OTP sent to your Telegram!</b>\n\n"
-            "Enter the code now. If it looks like <code>1 2 3 4 5</code> "
-            "enter it as <code>12345</code>:"
+
+        # Send numpad immediately
+        sent_msg = await msg.answer(
+            "📩 <b>OTP sent!</b> Tap the digits below to enter your code:",
+            reply_markup=make_numpad("")
         )
+        user_login_data[uid]["otp_message_id"] = sent_msg.message_id
 
     except Exception as e:
         logger.error(f"send_code_request failed for {phone}: {e}", exc_info=True)
@@ -121,11 +165,144 @@ async def get_phone(msg: types.Message, state: FSMContext):
         await state.clear()
 
 
+# ── OTP numpad callback handler ───────────────────────────────────────────────
+
+@router.callback_query(F.data.startswith("otp_"))
+async def handle_otp_keypad(call: types.CallbackQuery, state: FSMContext):
+    uid    = call.from_user.id
+    action = call.data[4:]   # strip "otp_"
+
+    # Ignore taps on the display row
+    if action == "display":
+        await call.answer()
+        return
+
+    data = user_login_data.get(uid)
+    if not data:
+        await call.answer("⚠️ Session expired. Use /add_account again.", show_alert=True)
+        await state.clear()
+        return
+
+    current = data.get("otp_digits", "")
+
+    if action == "delete":
+        current = current[:-1]
+
+    elif action == "submit":
+        if len(current) < 5:
+            await call.answer("⚠️ Code must be 5 digits.", show_alert=True)
+            return
+
+        await call.answer("⏳ Verifying...")
+
+        # Edit keyboard away so user can't double-submit
+        try:
+            await call.message.edit_text(
+                f"⏳ Verifying code <code>{current}</code>...",
+                reply_markup=None
+            )
+        except Exception:
+            pass
+
+        # Attempt sign in
+        client          = data["client"]
+        phone           = data["phone"]
+        phone_code_hash = data["phone_code_hash"]
+
+        if not client.is_connected():
+            try:
+                await client.connect()
+            except Exception as e:
+                await call.message.answer("❌ Connection lost. Use /add_account to try again.")
+                user_login_data.pop(uid, None)
+                await state.clear()
+                return
+
+        try:
+            await client.sign_in(phone, current, phone_code_hash=phone_code_hash)
+
+        except Exception as e:
+            err = str(e)
+            logger.error(f"sign_in failed for {uid}: {err}")
+
+            if "SessionPasswordNeeded" in err or "Two-step" in err:
+                await state.set_state(LoginState.waiting_for_password)
+                await call.message.answer("🔐 2FA enabled. Enter your 2FA password:")
+                return
+
+            elif "PHONE_CODE_INVALID" in err:
+                # Reset digits and show keyboard again
+                user_login_data[uid]["otp_digits"] = ""
+                await call.message.edit_text(
+                    "❌ Incorrect code. Tap the correct digits:",
+                    reply_markup=make_numpad("")
+                )
+                return
+
+            elif "PHONE_CODE_EXPIRED" in err:
+                await call.message.edit_text(
+                    "⛔ Code expired. Use /add_account to get a fresh one.",
+                    reply_markup=None
+                )
+                await client.disconnect()
+                user_login_data.pop(uid, None)
+                await state.clear()
+                return
+
+            else:
+                await call.message.edit_text(
+                    f"❌ Login failed: <code>{e}</code>\n\nUse /add_account to try again.",
+                    reply_markup=None
+                )
+                await client.disconnect()
+                user_login_data.pop(uid, None)
+                await state.clear()
+                return
+
+        # Success
+        user        = await client.get_me()
+        session_str = client.session.save()
+        await client.disconnect()
+        user_login_data.pop(uid, None)
+
+        await save_account(uid, session_str, user.phone, user.username or "unknown")
+        logger.info(f"Account {user.phone} added for user {uid}")
+        await call.message.edit_text(
+            f"✅ Account <b>{user.first_name}</b> "
+            f"(@{user.username or 'no username'}) added successfully!",
+            reply_markup=None
+        )
+        await state.clear()
+        return
+
+    else:
+        # It's a digit 0-9
+        if len(current) < 5:
+            current += action
+
+    # Update stored digits
+    user_login_data[uid]["otp_digits"] = current
+
+    # Update the keyboard display
+    try:
+        await call.message.edit_reply_markup(reply_markup=make_numpad(current))
+    except Exception:
+        pass
+
+    await call.answer()
+
+
+# ── Fallback: user types OTP as text instead of using keypad ─────────────────
+
 @router.message(LoginState.waiting_for_otp)
-async def get_otp(msg: types.Message, state: FSMContext):
+async def get_otp_text(msg: types.Message, state: FSMContext):
+    """Allow typed OTP as fallback in case inline keyboard fails."""
     otp = msg.text.strip().replace(" ", "")
     uid = msg.from_user.id
-    logger.info(f"User {uid} entered OTP: {otp}")
+
+    if not otp.isdigit() or len(otp) != 5:
+        await msg.answer("⚠️ Please use the keypad above, or type exactly 5 digits:")
+        return
 
     data = user_login_data.get(uid)
     if not data:
@@ -133,53 +310,45 @@ async def get_otp(msg: types.Message, state: FSMContext):
         await state.clear()
         return
 
+    # Pre-fill digits and trigger submit logic
+    user_login_data[uid]["otp_digits"] = otp
+    logger.info(f"User {uid} typed OTP as text: {otp}")
+
     client          = data["client"]
     phone           = data["phone"]
     phone_code_hash = data["phone_code_hash"]
 
     if not client.is_connected():
-        logger.warning(f"Client disconnected for {uid}, reconnecting to DC5...")
         try:
             await client.connect()
-        except Exception as e:
-            logger.error(f"Reconnect failed for {uid}: {e}")
-            await msg.answer("❌ Connection lost. Please use /add_account to try again.")
+        except Exception:
+            await msg.answer("❌ Connection lost. Use /add_account to try again.")
             user_login_data.pop(uid, None)
             await state.clear()
             return
 
     try:
         await client.sign_in(phone, otp, phone_code_hash=phone_code_hash)
-
     except Exception as e:
         err = str(e)
-        logger.error(f"sign_in failed for {uid}: {err}")
-
+        logger.error(f"sign_in (text) failed for {uid}: {err}")
         if "SessionPasswordNeeded" in err or "Two-step" in err:
             await state.set_state(LoginState.waiting_for_password)
-            await msg.answer("🔐 2FA is enabled. Enter your 2FA password:")
-            return
+            await msg.answer("🔐 2FA enabled. Enter your 2FA password:")
         elif "PHONE_CODE_INVALID" in err:
-            await msg.answer("❌ Incorrect OTP. Please try again:")
-            return
+            user_login_data[uid]["otp_digits"] = ""
+            await msg.answer("❌ Incorrect OTP. Use the keypad or type again:")
         elif "PHONE_CODE_EXPIRED" in err:
-            await msg.answer(
-                "⛔ <b>Code expired or blocked by Telegram.</b>\n\n"
-                "Use /add_account to get a fresh code and enter it immediately."
-            )
+            await msg.answer("⛔ Code expired. Use /add_account to get a fresh one.")
             await client.disconnect()
             user_login_data.pop(uid, None)
             await state.clear()
-            return
-        elif "PHONE_CODE_EMPTY" in err:
-            await msg.answer("❌ Please enter the OTP code:")
-            return
         else:
-            await msg.answer(f"❌ Login failed: <code>{e}</code>\n\nPlease use /add_account to try again.")
+            await msg.answer(f"❌ Login failed: <code>{e}</code>")
             await client.disconnect()
             user_login_data.pop(uid, None)
             await state.clear()
-            return
+        return
 
     user        = await client.get_me()
     session_str = client.session.save()
@@ -187,13 +356,15 @@ async def get_otp(msg: types.Message, state: FSMContext):
     user_login_data.pop(uid, None)
 
     await save_account(uid, session_str, user.phone, user.username or "unknown")
-    logger.info(f"Account {user.phone} added successfully for user {uid}")
+    logger.info(f"Account {user.phone} added for user {uid}")
     await msg.answer(
         f"✅ Account <b>{user.first_name}</b> "
         f"(@{user.username or 'no username'}) added successfully!"
     )
     await state.clear()
 
+
+# ── 2FA password ──────────────────────────────────────────────────────────────
 
 @router.message(LoginState.waiting_for_password)
 async def get_2fa_password(msg: types.Message, state: FSMContext):
@@ -208,12 +379,11 @@ async def get_2fa_password(msg: types.Message, state: FSMContext):
         return
 
     client = data["client"]
-
     if not client.is_connected():
         try:
             await client.connect()
-        except Exception as e:
-            await msg.answer("❌ Connection lost. Please use /add_account to try again.")
+        except Exception:
+            await msg.answer("❌ Connection lost. Use /add_account to try again.")
             user_login_data.pop(uid, None)
             await state.clear()
             return
