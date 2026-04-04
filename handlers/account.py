@@ -21,6 +21,7 @@ class LoginState(StatesGroup):
 class RemoveState(StatesGroup):
     waiting_for_phone = State()
 
+# Persists across retries — keyed by user_id
 user_login_data: dict = {}
 
 
@@ -28,6 +29,17 @@ user_login_data: dict = {}
 
 @router.message(Command("add_account"))
 async def start_login(msg: types.Message, state: FSMContext):
+    uid = msg.from_user.id
+
+    # FIX: if user already has an active client session, clean it up first
+    if uid in user_login_data:
+        try:
+            await user_login_data[uid]["client"].disconnect()
+        except Exception:
+            pass
+        user_login_data.pop(uid, None)
+        logger.info(f"Cleared existing session for user {uid}")
+
     await state.set_state(LoginState.waiting_for_phone)
     await msg.answer("📱 Enter your phone number with country code:\nExample: <code>+919876543210</code>")
 
@@ -44,7 +56,7 @@ async def get_phone(msg: types.Message, state: FSMContext):
         await state.clear()
         return
 
-    await msg.answer("⏳ Connecting to Telegram, please wait up to 30 seconds...")
+    await msg.answer("⏳ Connecting to Telegram and sending OTP, please wait...")
 
     client = None
     try:
@@ -58,26 +70,26 @@ async def get_phone(msg: types.Message, state: FSMContext):
             API_ID,
             API_HASH,
             connection=ConnectionTcpFull,
-            connection_retries=2,
-            retry_delay=3,
+            connection_retries=3,
+            retry_delay=2,
             timeout=30,
-            request_retries=2,
+            request_retries=3,
         )
 
-        logger.info(f"Connecting Telethon client for {phone}...")
+        logger.info(f"Connecting Telethon for {phone}...")
         await client.connect()
 
-        # FIX: is_connected() is NOT async — no await
         if not client.is_connected():
             raise Exception("Could not connect to Telegram servers.")
 
-        logger.info(f"Telethon connected for {phone}, sending code request...")
+        logger.info(f"Connected. Sending code to {phone}...")
 
         sent = await asyncio.wait_for(
             client.send_code_request(phone),
             timeout=30
         )
 
+        # FIX: store client immediately after successful send — before any await that could fail
         user_login_data[uid] = {
             "phone":           phone,
             "client":          client,
@@ -87,9 +99,9 @@ async def get_phone(msg: types.Message, state: FSMContext):
         logger.info(f"OTP sent successfully to {phone}")
         await state.set_state(LoginState.waiting_for_otp)
         await msg.answer(
-            "📩 OTP sent to your Telegram!\n\n"
-            "Enter the code below.\n"
-            "If it looks like <code>1 2 3 4 5</code> enter it as <code>12345</code>:"
+            "📩 <b>OTP sent to your Telegram!</b>\n\n"
+            "⚠️ <b>Important:</b> Enter the code <b>within 2 minutes</b> or it will expire.\n\n"
+            "If the code looks like <code>1 2 3 4 5</code> enter it as <code>12345</code>:"
         )
 
     except Exception as e:
@@ -101,9 +113,8 @@ async def get_phone(msg: types.Message, state: FSMContext):
             pass
         user_login_data.pop(uid, None)
         await msg.answer(
-            f"❌ Failed to send OTP.\n\n"
-            f"Error: <code>{e}</code>\n\n"
-            "Please check your phone number and try again."
+            f"❌ Failed to send OTP.\n\nError: <code>{e}</code>\n\n"
+            "Please try again with /add_account."
         )
         await state.clear()
 
@@ -112,7 +123,7 @@ async def get_phone(msg: types.Message, state: FSMContext):
 async def get_otp(msg: types.Message, state: FSMContext):
     otp = msg.text.strip().replace(" ", "")
     uid = msg.from_user.id
-    logger.info(f"User {uid} entered OTP")
+    logger.info(f"User {uid} entered OTP: {otp}")
 
     data = user_login_data.get(uid)
     if not data:
@@ -123,6 +134,18 @@ async def get_otp(msg: types.Message, state: FSMContext):
     client          = data["client"]
     phone           = data["phone"]
     phone_code_hash = data["phone_code_hash"]
+
+    # FIX: reconnect if client dropped during the wait
+    if not client.is_connected():
+        logger.warning(f"Client disconnected for {uid}, reconnecting...")
+        try:
+            await client.connect()
+        except Exception as e:
+            logger.error(f"Reconnect failed for {uid}: {e}")
+            await msg.answer("❌ Connection lost. Please use /add_account to try again.")
+            user_login_data.pop(uid, None)
+            await state.clear()
+            return
 
     try:
         await client.sign_in(phone, otp, phone_code_hash=phone_code_hash)
@@ -137,10 +160,18 @@ async def get_otp(msg: types.Message, state: FSMContext):
             await msg.answer("❌ Incorrect OTP. Please try again:")
             return
         elif "PHONE_CODE_EXPIRED" in err:
-            await msg.answer("❌ OTP expired. Please use /add_account to request a new one.")
+            # FIX: offer to resend instead of just failing
+            await msg.answer(
+                "❌ OTP expired.\n\n"
+                "Use /add_account to request a fresh code.\n"
+                "⚠️ Make sure to enter the code quickly after receiving it."
+            )
             await client.disconnect()
             user_login_data.pop(uid, None)
             await state.clear()
+            return
+        elif "PHONE_CODE_EMPTY" in err:
+            await msg.answer("❌ Please enter the OTP code:")
             return
         else:
             logger.error(f"sign_in failed for {uid}: {e}", exc_info=True)
@@ -150,6 +181,7 @@ async def get_otp(msg: types.Message, state: FSMContext):
             await state.clear()
             return
 
+    # Success
     user        = await client.get_me()
     session_str = client.session.save()
     await client.disconnect()
@@ -177,6 +209,16 @@ async def get_2fa_password(msg: types.Message, state: FSMContext):
         return
 
     client = data["client"]
+
+    if not client.is_connected():
+        try:
+            await client.connect()
+        except Exception as e:
+            await msg.answer("❌ Connection lost. Please use /add_account to try again.")
+            user_login_data.pop(uid, None)
+            await state.clear()
+            return
+
     try:
         await client.sign_in(password=password)
         user        = await client.get_me()
