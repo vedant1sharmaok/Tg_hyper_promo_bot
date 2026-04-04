@@ -21,24 +21,23 @@ class LoginState(StatesGroup):
 class RemoveState(StatesGroup):
     waiting_for_phone = State()
 
-# Persists across retries — keyed by user_id
 user_login_data: dict = {}
 
+# DC5 address for Indian numbers — skips migration entirely
+DC5_ADDRESS = "91.108.56.122"
+DC5_PORT    = 443
+DC5_ID      = 5
 
-# ── /add_account ──────────────────────────────────────────────────────────────
 
 @router.message(Command("add_account"))
 async def start_login(msg: types.Message, state: FSMContext):
     uid = msg.from_user.id
-
-    # FIX: if user already has an active client session, clean it up first
     if uid in user_login_data:
         try:
             await user_login_data[uid]["client"].disconnect()
         except Exception:
             pass
         user_login_data.pop(uid, None)
-        logger.info(f"Cleared existing session for user {uid}")
 
     await state.set_state(LoginState.waiting_for_phone)
     await msg.answer("📱 Enter your phone number with country code:\nExample: <code>+919876543210</code>")
@@ -56,7 +55,7 @@ async def get_phone(msg: types.Message, state: FSMContext):
         await state.clear()
         return
 
-    await msg.answer("⏳ Connecting to Telegram and sending OTP, please wait...")
+    await msg.answer("⏳ Connecting directly to Telegram DC5, please wait...")
 
     client = None
     try:
@@ -65,8 +64,12 @@ async def get_phone(msg: types.Message, state: FSMContext):
         from telethon.network import ConnectionTcpFull
         from config import API_ID, API_HASH
 
+        # FIX: create session pre-configured for DC5 so no migration happens
+        session = StringSession()
+        session.set_dc(DC5_ID, DC5_ADDRESS, DC5_PORT)
+
         client = TelegramClient(
-            StringSession(),
+            session,
             API_ID,
             API_HASH,
             connection=ConnectionTcpFull,
@@ -76,32 +79,31 @@ async def get_phone(msg: types.Message, state: FSMContext):
             request_retries=3,
         )
 
-        logger.info(f"Connecting Telethon for {phone}...")
+        logger.info(f"Connecting directly to DC5 for {phone}...")
         await client.connect()
 
         if not client.is_connected():
-            raise Exception("Could not connect to Telegram servers.")
+            raise Exception("Could not connect to Telegram DC5.")
 
-        logger.info(f"Connected. Sending code to {phone}...")
+        logger.info(f"Connected to DC5. Sending OTP to {phone}...")
 
         sent = await asyncio.wait_for(
             client.send_code_request(phone),
             timeout=30
         )
 
-        # FIX: store client immediately after successful send — before any await that could fail
         user_login_data[uid] = {
             "phone":           phone,
             "client":          client,
             "phone_code_hash": sent.phone_code_hash,
         }
 
-        logger.info(f"OTP sent successfully to {phone}")
+        logger.info(f"OTP sent successfully to {phone} via DC5")
         await state.set_state(LoginState.waiting_for_otp)
         await msg.answer(
             "📩 <b>OTP sent to your Telegram!</b>\n\n"
-            "⚠️ <b>Important:</b> Enter the code <b>within 2 minutes</b> or it will expire.\n\n"
-            "If the code looks like <code>1 2 3 4 5</code> enter it as <code>12345</code>:"
+            "Enter the code now. If it looks like <code>1 2 3 4 5</code> "
+            "enter it as <code>12345</code>:"
         )
 
     except Exception as e:
@@ -114,7 +116,7 @@ async def get_phone(msg: types.Message, state: FSMContext):
         user_login_data.pop(uid, None)
         await msg.answer(
             f"❌ Failed to send OTP.\n\nError: <code>{e}</code>\n\n"
-            "Please try again with /add_account."
+            "Please try /add_account again."
         )
         await state.clear()
 
@@ -135,9 +137,8 @@ async def get_otp(msg: types.Message, state: FSMContext):
     phone           = data["phone"]
     phone_code_hash = data["phone_code_hash"]
 
-    # FIX: reconnect if client dropped during the wait
     if not client.is_connected():
-        logger.warning(f"Client disconnected for {uid}, reconnecting...")
+        logger.warning(f"Client disconnected for {uid}, reconnecting to DC5...")
         try:
             await client.connect()
         except Exception as e:
@@ -152,6 +153,8 @@ async def get_otp(msg: types.Message, state: FSMContext):
 
     except Exception as e:
         err = str(e)
+        logger.error(f"sign_in failed for {uid}: {err}")
+
         if "SessionPasswordNeeded" in err or "Two-step" in err:
             await state.set_state(LoginState.waiting_for_password)
             await msg.answer("🔐 2FA is enabled. Enter your 2FA password:")
@@ -160,11 +163,9 @@ async def get_otp(msg: types.Message, state: FSMContext):
             await msg.answer("❌ Incorrect OTP. Please try again:")
             return
         elif "PHONE_CODE_EXPIRED" in err:
-            # FIX: offer to resend instead of just failing
             await msg.answer(
-                "❌ OTP expired.\n\n"
-                "Use /add_account to request a fresh code.\n"
-                "⚠️ Make sure to enter the code quickly after receiving it."
+                "⛔ <b>Code expired or blocked by Telegram.</b>\n\n"
+                "Use /add_account to get a fresh code and enter it immediately."
             )
             await client.disconnect()
             user_login_data.pop(uid, None)
@@ -174,14 +175,12 @@ async def get_otp(msg: types.Message, state: FSMContext):
             await msg.answer("❌ Please enter the OTP code:")
             return
         else:
-            logger.error(f"sign_in failed for {uid}: {e}", exc_info=True)
-            await msg.answer(f"❌ Login failed: <code>{e}</code>")
+            await msg.answer(f"❌ Login failed: <code>{e}</code>\n\nPlease use /add_account to try again.")
             await client.disconnect()
             user_login_data.pop(uid, None)
             await state.clear()
             return
 
-    # Success
     user        = await client.get_me()
     session_str = client.session.save()
     await client.disconnect()
