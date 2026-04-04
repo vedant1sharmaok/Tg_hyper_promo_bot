@@ -52,7 +52,6 @@ except Exception as e:
     logger.critical(f"Failed to import handlers: {e}", exc_info=True)
     sys.exit(1)
 
-# FIX: use dp.include_router() only — no register_user_handlers() which caused double registration
 dp.include_router(user_router)
 dp.include_router(admin_router)
 dp.include_router(account_router)
@@ -85,32 +84,49 @@ BOT_LOCK_FILE = "/tmp/bot.lock"
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     lock = filelock.FileLock(BOT_LOCK_FILE, timeout=0)
+
+    # FIX: lock check separated so Timeout doesn't fall into the wrong except block
     try:
         lock.acquire()
         logger.info("Acquired bot instance lock")
+    except filelock.Timeout:
+        logger.warning("Another bot instance is already running — skipping polling")
+        yield
+        return
 
+    try:
+        # DB check — non-fatal
         try:
             from database import db
             await db.command("ping")
             logger.info("MongoDB connection OK")
         except Exception as e:
-            logger.error(f"MongoDB connection FAILED: {e}")
+            logger.error(f"MongoDB connection FAILED: {e} — continuing anyway")
 
-        await bot.delete_webhook(drop_pending_updates=True)
-        logger.info("Webhook cleared, pending updates dropped")
+        # FIX: delete_webhook has a 15s timeout and never crashes startup
+        try:
+            await asyncio.wait_for(
+                bot.delete_webhook(drop_pending_updates=True),
+                timeout=15
+            )
+            logger.info("Webhook cleared, pending updates dropped")
+        except Exception as e:
+            logger.warning(f"delete_webhook failed ({e}) — continuing anyway")
 
-        await set_bot_commands(bot)
-        logger.info("Bot commands set")
+        # FIX: set_bot_commands is non-fatal
+        try:
+            await set_bot_commands(bot)
+            logger.info("Bot commands set")
+        except Exception as e:
+            logger.warning(f"set_bot_commands failed ({e}) — continuing anyway")
 
+        # FIX: polling always starts regardless of any failure above
         asyncio.create_task(run_polling())
         asyncio.create_task(scheduler_loop())
-        logger.info("Polling and scheduler tasks started")
+        logger.info("Polling and scheduler tasks started — bot is live")
 
         yield
 
-    except filelock.Timeout:
-        logger.warning("Another bot instance is already running — skipping polling")
-        yield
     except Exception as e:
         logger.critical(f"Lifespan startup error: {e}", exc_info=True)
         yield
@@ -129,7 +145,7 @@ if api_router:
 @app.get("/health")
 async def health_check():
     try:
-        me = await bot.get_me()
+        me = await asyncio.wait_for(bot.get_me(), timeout=10)
         logger.debug(f"Health check OK — bot: @{me.username}")
         return {"status": "ok", "bot": me.username}
     except Exception as e:
@@ -173,7 +189,7 @@ async def scheduler_loop():
 
 # ── Polling ───────────────────────────────────────────────────────────────────
 async def run_polling():
-    logger.info("Starting bot polling...")
+    logger.info("Bot polling starting...")
     while True:
         try:
             await dp.start_polling(
