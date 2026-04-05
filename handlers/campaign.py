@@ -167,6 +167,9 @@ async def step_groups(msg: types.Message, state: FSMContext):
         await msg.answer("⚠️ Please enter at least one group username.")
         return
 
+    # ── Answer Telegram FIRST before any DB work to avoid timeout ────────────
+    loading_msg = await msg.answer("👤 Loading your accounts...")
+
     await state.update_data(groups=groups, selected_phones=[])
     await state.set_state(CampaignWizard.accounts)
 
@@ -174,8 +177,7 @@ async def step_groups(msg: types.Message, state: FSMContext):
     accounts = await get_user_accounts(uid)
 
     if not accounts:
-        # No accounts linked — skip picker, default to /all (will fail gracefully in dispatcher)
-        await msg.answer(
+        await loading_msg.edit_text(
             "⚠️ No accounts linked yet.\n"
             "Defaulting to <b>all accounts</b> (none found).\n\n"
             "⏱️ Enter delay between groups (seconds):"
@@ -184,7 +186,7 @@ async def step_groups(msg: types.Message, state: FSMContext):
         await state.set_state(CampaignWizard.delay_groups)
         return
 
-    await msg.answer(
+    await loading_msg.edit_text(
         f"👤 <b>Select accounts to use</b> ({len(accounts)} linked):\n\n"
         "Tap each account to toggle it on/off.\n"
         "Then tap <b>✅ Confirm</b> to continue.",
