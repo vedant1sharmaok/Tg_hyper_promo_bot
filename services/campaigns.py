@@ -14,7 +14,8 @@ async def save_campaign(
     accounts_used,
     delay_group,
     delay_msg,
-    forward_from: str | None = None
+    repeat_interval: int = 0,       # seconds between full cycles; 0 = run once
+    forward_from: str | None = None,
 ):
     doc = {
         "owner_id":                  owner_id,
@@ -25,6 +26,7 @@ async def save_campaign(
         "accounts_used":             accounts_used,
         "interval_between_groups":   delay_group,
         "interval_between_messages": delay_msg,
+        "repeat_interval":           repeat_interval,
         "forward_from":              forward_from,
         "status":                    "active",
         "created_at":                datetime.utcnow(),
@@ -42,7 +44,6 @@ async def count_user_campaigns(user_id) -> int:
 
 
 async def update_campaign_status(user_id, name: str, new_status: str):
-    """Update by owner + name (kept for backwards compat)."""
     await campaigns_col.update_one(
         {"owner_id": user_id, "name": name},
         {"$set": {"status": new_status}}
@@ -50,7 +51,6 @@ async def update_campaign_status(user_id, name: str, new_status: str):
 
 
 async def delete_campaign(campaign_id: str):
-    """Permanently delete a campaign by its _id string."""
     await campaigns_col.delete_one({"_id": ObjectId(campaign_id)})
 
 
