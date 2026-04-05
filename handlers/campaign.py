@@ -21,8 +21,7 @@ from campaign_tasks import task_registry
 
 logger = logging.getLogger("handlers.campaign")
 
-router = Router()
-
+router     = Router()
 CAMPAIGN_LIMIT = 5
 MEDIA_DIR      = "media_cache"
 os.makedirs(MEDIA_DIR, exist_ok=True)
@@ -31,13 +30,14 @@ os.makedirs(MEDIA_DIR, exist_ok=True)
 # ── FSM States ────────────────────────────────────────────────────────────────
 
 class CampaignWizard(StatesGroup):
-    name           = State()
-    text           = State()
-    media          = State()
-    groups         = State()
-    accounts       = State()
-    delay_groups   = State()
-    delay_messages = State()
+    name            = State()
+    text            = State()
+    media           = State()
+    groups          = State()
+    accounts        = State()
+    delay_groups    = State()
+    delay_messages  = State()
+    repeat_interval = State()   # NEW: how often the full cycle repeats
 
 
 # ── UI helpers ────────────────────────────────────────────────────────────────
@@ -90,6 +90,17 @@ def account_picker_keyboard(accounts: list, selected_phones: list) -> types.Inli
     return builder.as_markup()
 
 
+# ── Safe call.answer() ────────────────────────────────────────────────────────
+# On Koyeb the network is so flaky that even call.answer() can time out.
+# We wrap it in try/except so the real logic always runs regardless.
+
+async def safe_answer(call: types.CallbackQuery, text: str = "", alert: bool = False):
+    try:
+        await call.answer(text, show_alert=alert)
+    except Exception:
+        pass  # Telegram already got the action via the DB change / task start
+
+
 # ── /new_campaign ─────────────────────────────────────────────────────────────
 
 @router.message(Command("new_campaign"))
@@ -117,7 +128,7 @@ async def cmd_new_campaign(msg: types.Message, state: FSMContext):
     )
 
 
-# ── Wizard: name / text ───────────────────────────────────────────────────────
+# ── Wizard ────────────────────────────────────────────────────────────────────
 
 @router.message(CampaignWizard.name)
 async def step_name(msg: types.Message, state: FSMContext):
@@ -133,10 +144,6 @@ async def step_text(msg: types.Message, state: FSMContext):
     await msg.answer("📎 Send an image/video/document as media, or type /skip:")
 
 
-# ── Wizard: media ─────────────────────────────────────────────────────────────
-# FIX: Aiogram file_id (Bot API) is NOT usable by Telethon's send_file.
-# We download the file via bot and store the local path instead.
-
 @router.message(CampaignWizard.media, F.text == "/skip")
 async def step_media_skip(msg: types.Message, state: FSMContext):
     await state.update_data(media=None)
@@ -149,18 +156,17 @@ async def step_media_skip(msg: types.Message, state: FSMContext):
 
 @router.message(CampaignWizard.media)
 async def step_media(msg: types.Message, state: FSMContext):
-    # Acknowledge immediately so Telegram doesn't time out
+    # Acknowledge first so Telegram doesn't time out during download
     wait_msg = await msg.answer("⏳ Downloading media, please wait...")
 
     file_obj  = None
     extension = "bin"
-
     if msg.photo:
         file_obj  = msg.photo[-1]
         extension = "jpg"
     elif msg.document:
         file_obj  = msg.document
-        extension = msg.document.file_name.rsplit(".", 1)[-1] if msg.document.file_name else "bin"
+        extension = (msg.document.file_name or "file.bin").rsplit(".", 1)[-1]
     elif msg.video:
         file_obj  = msg.video
         extension = "mp4"
@@ -171,10 +177,10 @@ async def step_media(msg: types.Message, state: FSMContext):
             local_path = os.path.join(MEDIA_DIR, f"{file_obj.file_id}.{extension}")
             if not os.path.exists(local_path):
                 await msg.bot.download(file_obj, destination=local_path)
-            await wait_msg.edit_text(f"✅ Media saved. ({extension.upper()})")
+            await wait_msg.edit_text(f"✅ Media saved ({extension.upper()})")
         except Exception as e:
             logger.error(f"Media download failed: {e}")
-            await wait_msg.edit_text(f"⚠️ Could not download media: {e}\nContinuing without media.")
+            await wait_msg.edit_text(f"⚠️ Could not save media: {e}\nContinuing without media.")
             local_path = None
     else:
         await wait_msg.edit_text("⚠️ Unrecognised media type. Continuing without media.")
@@ -187,10 +193,6 @@ async def step_media(msg: types.Message, state: FSMContext):
     )
 
 
-# ── Wizard: groups → account picker ──────────────────────────────────────────
-# FIX: answer Telegram immediately via create_task so the 60s window
-# is not eaten by DB work before the first msg.answer() fires.
-
 @router.message(CampaignWizard.groups)
 async def step_groups(msg: types.Message, state: FSMContext):
     groups = [g.strip().lstrip("@") for g in msg.text.replace(",", " ").split() if g.strip()]
@@ -200,25 +202,22 @@ async def step_groups(msg: types.Message, state: FSMContext):
 
     await state.update_data(groups=groups, selected_phones=[])
     await state.set_state(CampaignWizard.accounts)
-
-    # Fire the slow work in background — Telegram gets its ack from the
-    # state.set_state call path immediately, no 60s timeout risk.
+    # Defer DB work to background so handler returns instantly (avoids 60s timeout)
     asyncio.create_task(_send_account_picker(msg, state))
 
 
 async def _send_account_picker(msg: types.Message, state: FSMContext):
-    """Background task: fetch accounts then send the picker message."""
     try:
         accounts = await get_user_accounts(msg.from_user.id)
         if not accounts:
             await msg.answer(
                 "⚠️ No accounts linked yet. Use /add_account first.\n\n"
-                "⏱️ Defaulting to all accounts. Enter delay between groups (seconds):"
+                "Defaulting to all accounts.\n"
+                "⏱️ Enter delay between groups (seconds):"
             )
             await state.update_data(accounts_used="/all")
             await state.set_state(CampaignWizard.delay_groups)
             return
-
         await msg.answer(
             f"👤 <b>Select accounts to use</b> ({len(accounts)} linked):\n\n"
             "Tap each account to toggle, then tap ✅ Confirm.",
@@ -233,32 +232,27 @@ async def _send_account_picker(msg: types.Message, state: FSMContext):
 
 @router.callback_query(F.data.startswith("acc_toggle:"), CampaignWizard.accounts)
 async def acc_toggle(call: types.CallbackQuery, state: FSMContext):
-    # FIX: answer() first — always — before any await that touches DB or network
-    await call.answer()
-
+    await safe_answer(call)
     phone    = call.data.split(":", 1)[1]
     data     = await state.get_data()
     selected = list(data.get("selected_phones", []))
-
     if phone in selected:
         selected.remove(phone)
     else:
         selected.append(phone)
-
     await state.update_data(selected_phones=selected)
     accounts = await get_user_accounts(call.from_user.id)
-
     try:
         await call.message.edit_reply_markup(
             reply_markup=account_picker_keyboard(accounts, selected)
         )
     except Exception:
-        pass  # message unchanged — ignore Telegram "not modified" errors
+        pass
 
 
 @router.callback_query(F.data == "acc_all", CampaignWizard.accounts)
 async def acc_select_all(call: types.CallbackQuery, state: FSMContext):
-    await call.answer("🌐 All accounts selected")
+    await safe_answer(call, "🌐 All accounts selected")
     await state.update_data(accounts_used="/all", selected_phones=[])
     await state.set_state(CampaignWizard.delay_groups)
     try:
@@ -274,14 +268,11 @@ async def acc_select_all(call: types.CallbackQuery, state: FSMContext):
 async def acc_confirm(call: types.CallbackQuery, state: FSMContext):
     data     = await state.get_data()
     selected = data.get("selected_phones", [])
-
     if not selected:
-        await call.answer("⚠️ Select at least one account, or tap 'Use ALL'.", show_alert=True)
+        await safe_answer(call, "⚠️ Select at least one account, or tap 'Use ALL'.", alert=True)
         return
-
-    await call.answer(f"✅ {len(selected)} account(s) confirmed")
-    accounts_used = ",".join(selected)
-    await state.update_data(accounts_used=accounts_used)
+    await safe_answer(call, f"✅ {len(selected)} account(s) confirmed")
+    await state.update_data(accounts_used=",".join(selected))
     await state.set_state(CampaignWizard.delay_groups)
     try:
         await call.message.edit_text(
@@ -292,7 +283,7 @@ async def acc_confirm(call: types.CallbackQuery, state: FSMContext):
         pass
 
 
-# ── Wizard: delays → save ─────────────────────────────────────────────────────
+# ── Delay steps ───────────────────────────────────────────────────────────────
 
 @router.message(CampaignWizard.delay_groups)
 async def step_delay_groups(msg: types.Message, state: FSMContext):
@@ -308,23 +299,44 @@ async def step_delay_groups(msg: types.Message, state: FSMContext):
 @router.message(CampaignWizard.delay_messages)
 async def step_delay_messages(msg: types.Message, state: FSMContext):
     try:
-        delay_messages = int(msg.text)
+        await state.update_data(delay_messages=int(msg.text))
     except ValueError:
         await msg.answer("⚠️ Please enter a valid number:")
+        return
+    await state.set_state(CampaignWizard.repeat_interval)
+    await msg.answer(
+        "🔁 <b>How often should this campaign repeat?</b>\n\n"
+        "Enter the interval in <b>seconds</b> between full cycles.\n\n"
+        "Examples:\n"
+        "  • <code>3600</code> — repeat every 1 hour\n"
+        "  • <code>86400</code> — repeat every 24 hours\n"
+        "  • <code>0</code> — run once and stop"
+    )
+
+
+@router.message(CampaignWizard.repeat_interval)
+async def step_repeat_interval(msg: types.Message, state: FSMContext):
+    try:
+        repeat_interval = int(msg.text)
+        if repeat_interval < 0:
+            raise ValueError
+    except ValueError:
+        await msg.answer("⚠️ Please enter a valid number (0 or more seconds):")
         return
 
     data          = await state.get_data()
     accounts_used = data.get("accounts_used", "/all")
 
     campaign_id = await save_campaign(
-        owner_id      = msg.from_user.id,
-        name          = data["name"],
-        text          = data["text"],
-        media_path    = data.get("media"),
-        target_groups = data["groups"],
-        accounts_used = accounts_used,
-        delay_group   = data["delay_groups"],
-        delay_msg     = delay_messages,
+        owner_id        = msg.from_user.id,
+        name            = data["name"],
+        text            = data["text"],
+        media_path      = data.get("media"),
+        target_groups   = data["groups"],
+        accounts_used   = accounts_used,
+        delay_group     = data["delay_groups"],
+        delay_msg       = data["delay_messages"],
+        repeat_interval = repeat_interval,
     )
 
     count = await count_user_campaigns(msg.from_user.id)
@@ -335,11 +347,24 @@ async def step_delay_messages(msg: types.Message, state: FSMContext):
         phones      = accounts_used.split(",")
         acc_summary = f"{len(phones)} account(s): " + ", ".join(f"<code>{p}</code>" for p in phones)
 
+    if repeat_interval == 0:
+        repeat_summary = "▶️ Run once then stop"
+    else:
+        hours   = repeat_interval // 3600
+        minutes = (repeat_interval % 3600) // 60
+        secs    = repeat_interval % 60
+        parts   = []
+        if hours:   parts.append(f"{hours}h")
+        if minutes: parts.append(f"{minutes}m")
+        if secs:    parts.append(f"{secs}s")
+        repeat_summary = f"🔁 Repeats every {' '.join(parts)}"
+
     await msg.answer(
         f"✅ <b>Campaign '{data['name']}' saved and started!</b>\n\n"
         f"👤 Accounts: {acc_summary}\n"
         f"📮 Groups: {len(data['groups'])}\n"
-        f"⏱️ Delay: {data['delay_groups']}s / {delay_messages}s\n"
+        f"⏱️ Delay: {data['delay_groups']}s / {data['delay_messages']}s\n"
+        f"{repeat_summary}\n"
         f"📊 Slots used: {count}/{CAMPAIGN_LIMIT}\n\n"
         "Use /my_campaigns to manage your campaigns."
     )
@@ -374,23 +399,33 @@ async def my_campaigns(msg: types.Message):
         acc       = c.get("accounts_used", "/all")
         acc_label = "All accounts" if acc == "/all" else f"{len(acc.split(','))} account(s)"
         media_tag = " 📎" if c.get("media_path") else ""
+        ri        = int(c.get("repeat_interval", 0))
+        if ri == 0:
+            repeat_label = "once"
+        else:
+            h = ri // 3600; m = (ri % 3600) // 60; s = ri % 60
+            parts = []
+            if h: parts.append(f"{h}h")
+            if m: parts.append(f"{m}m")
+            if s: parts.append(f"{s}s")
+            repeat_label = f"every {' '.join(parts)}"
 
         text = (
             f"{icon} <b>{c['name']}</b>{media_tag}\n"
-            f"Status: <code>{status}</code>\n"
+            f"Status: <code>{status}</code>  |  🔁 {repeat_label}\n"
             f"Groups: {len(groups)}  |  Accounts: {acc_label}\n"
             f"Delay: {c.get('interval_between_groups', '?')}s between groups"
         )
         await msg.answer(text, reply_markup=campaign_keyboard(cid, status))
 
 
-# ── Campaign control callbacks ─────────────────────────────────────────────────
-# FIX: call.answer() fires FIRST in every callback before any DB/network work.
-# This prevents the 60s Telegram timeout on slow networks (Koyeb issue).
+# ── Campaign control callbacks ────────────────────────────────────────────────
+# safe_answer() is used everywhere — call.answer() can timeout on slow networks
+# and must never block the actual action (DB update + task cancel/start).
 
 @router.callback_query(F.data.startswith("camp_pause:"))
 async def cb_pause(call: types.CallbackQuery):
-    await call.answer("⏸ Pausing...")
+    await safe_answer(call, "⏸ Pausing...")
     cid = call.data.split(":")[1]
     task_registry.cancel(cid)
     await _set_status(cid, "paused")
@@ -403,7 +438,7 @@ async def cb_pause(call: types.CallbackQuery):
 
 @router.callback_query(F.data.startswith("camp_stop:"))
 async def cb_stop(call: types.CallbackQuery):
-    await call.answer("⏹ Stopping...")
+    await safe_answer(call, "⏹ Stopping...")
     cid = call.data.split(":")[1]
     task_registry.cancel(cid)
     await _set_status(cid, "stopped")
@@ -416,7 +451,7 @@ async def cb_stop(call: types.CallbackQuery):
 
 @router.callback_query(F.data.startswith("camp_resume:"))
 async def cb_resume(call: types.CallbackQuery):
-    await call.answer("▶️ Resuming...")
+    await safe_answer(call, "▶️ Resuming...")
     cid  = call.data.split(":")[1]
     await _set_status(cid, "active")
     task = asyncio.create_task(schedule_campaign(cid))
@@ -430,7 +465,7 @@ async def cb_resume(call: types.CallbackQuery):
 
 @router.callback_query(F.data.startswith("camp_restart:"))
 async def cb_restart(call: types.CallbackQuery):
-    await call.answer("🔁 Restarting...")
+    await safe_answer(call, "🔁 Restarting...")
     cid  = call.data.split(":")[1]
     task_registry.cancel(cid)
     await _set_status(cid, "active")
@@ -445,7 +480,7 @@ async def cb_restart(call: types.CallbackQuery):
 
 @router.callback_query(F.data.startswith("camp_delete:"))
 async def cb_delete(call: types.CallbackQuery):
-    await call.answer("🗑 Deleting...")
+    await safe_answer(call, "🗑 Deleting...")
     cid = call.data.split(":")[1]
     task_registry.cancel(cid)
     await delete_campaign(cid)
@@ -463,8 +498,7 @@ async def cb_delete(call: types.CallbackQuery):
 
 @router.callback_query(F.data.startswith("camp_logs:"))
 async def cb_logs(call: types.CallbackQuery):
-    # FIX: answer immediately, then do DB work in background
-    await call.answer("📊 Loading logs...")
+    await safe_answer(call, "📊 Loading logs...")
     asyncio.create_task(_send_logs(call))
 
 
@@ -499,7 +533,10 @@ async def _send_logs(call: types.CallbackQuery):
         await call.message.answer(text)
     except Exception as e:
         logger.error(f"_send_logs error: {e}")
-        await call.message.answer(f"⚠️ Error loading logs: {e}")
+        try:
+            await call.message.answer(f"⚠️ Error loading logs: {e}")
+        except Exception:
+            pass
 
 
 # ── Internal ──────────────────────────────────────────────────────────────────
