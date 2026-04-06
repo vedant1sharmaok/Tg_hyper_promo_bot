@@ -13,7 +13,6 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
-# ── Logging ───────────────────────────────────────────────────────────────────
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s | %(levelname)-8s | %(name)s | %(message)s",
@@ -24,17 +23,14 @@ logging.basicConfig(
 )
 logger = logging.getLogger("main")
 
-# ── Bot init ──────────────────────────────────────────────────────────────────
 BOT_TOKEN = os.getenv("BOT_TOKEN")
 if not BOT_TOKEN:
     logger.critical("BOT_TOKEN is missing in .env — cannot start")
     sys.exit(1)
 
-logger.info("Initializing bot...")
 bot = Bot(token=BOT_TOKEN, parse_mode=ParseMode.HTML)
 dp  = Dispatcher(storage=MemoryStorage())
 
-# ── Import handlers ───────────────────────────────────────────────────────────
 logger.info("Loading handlers...")
 try:
     from handlers.user           import router as user_router
@@ -66,26 +62,22 @@ logger.info("All routers registered")
 
 try:
     from api import api_router
-    logger.info("API router imported")
 except Exception as e:
     logger.warning(f"API router import failed (non-fatal): {e}")
     api_router = None
 
 try:
     from scheduler import daily_report
-    logger.info("Scheduler imported")
 except Exception as e:
     logger.warning(f"Scheduler import failed (non-fatal): {e}")
     daily_report = None
 
-# ── FastAPI lifespan ──────────────────────────────────────────────────────────
 BOT_LOCK_FILE = "/tmp/bot.lock"
+
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     lock = filelock.FileLock(BOT_LOCK_FILE, timeout=0)
-
-    # FIX: lock check separated so Timeout doesn't fall into the wrong except block
     try:
         lock.acquire()
         logger.info("Acquired bot instance lock")
@@ -95,36 +87,30 @@ async def lifespan(app: FastAPI):
         return
 
     try:
-        # DB check — non-fatal
         try:
             from database import db
             await db.command("ping")
             logger.info("MongoDB connection OK")
         except Exception as e:
-            logger.error(f"MongoDB connection FAILED: {e} — continuing anyway")
+            logger.error(f"MongoDB connection FAILED: {e}")
 
-        # FIX: delete_webhook has a 15s timeout and never crashes startup
         try:
-            await asyncio.wait_for(
-                bot.delete_webhook(drop_pending_updates=True),
-                timeout=15
-            )
-            logger.info("Webhook cleared, pending updates dropped")
+            await asyncio.wait_for(bot.delete_webhook(drop_pending_updates=True), timeout=15)
+            logger.info("Webhook cleared")
         except Exception as e:
-            logger.warning(f"delete_webhook failed ({e}) — continuing anyway")
+            logger.warning(f"delete_webhook failed ({e})")
 
-        # FIX: set_bot_commands is non-fatal
         try:
             await set_bot_commands(bot)
-            logger.info("Bot commands set")
         except Exception as e:
-            logger.warning(f"set_bot_commands failed ({e}) — continuing anyway")
+            logger.warning(f"set_bot_commands failed ({e})")
 
-        # FIX: polling always starts regardless of any failure above
         asyncio.create_task(run_polling())
         asyncio.create_task(scheduler_loop())
-        logger.info("Polling and scheduler tasks started — bot is live")
-
+        asyncio.create_task(auto_log_cleanup_loop())
+        asyncio.create_task(premium_expiry_check_loop())
+        asyncio.create_task(bio_tag_refresh_loop())
+        logger.info("Bot is live ✅")
         yield
 
     except Exception as e:
@@ -133,7 +119,6 @@ async def lifespan(app: FastAPI):
     finally:
         try:
             lock.release()
-            logger.info("Released bot instance lock")
         except Exception:
             pass
 
@@ -142,34 +127,37 @@ app = FastAPI(lifespan=lifespan)
 if api_router:
     app.include_router(api_router, prefix="/api")
 
+
 @app.get("/health")
 async def health_check():
     try:
         me = await asyncio.wait_for(bot.get_me(), timeout=10)
-        logger.debug(f"Health check OK — bot: @{me.username}")
         return {"status": "ok", "bot": me.username}
     except Exception as e:
-        logger.error(f"Health check failed: {e}")
         return {"status": "error", "detail": str(e)}
 
-# ── Bot commands ──────────────────────────────────────────────────────────────
+
 async def set_bot_commands(bot: Bot):
     commands = [
-        BotCommand(command="start",               description="Start the bot"),
-        BotCommand(command="help",                description="How it works"),
-        BotCommand(command="add_account",         description="Add Telegram account via OTP"),
-        BotCommand(command="add_account_session", description="Add account via session string"),
-        BotCommand(command="my_accounts",         description="List linked accounts"),
-        BotCommand(command="remove_account",      description="Remove a linked account"),
-        BotCommand(command="new_campaign",        description="Create a new campaign"),
-        BotCommand(command="my_logs",             description="View your campaign logs"),
-        BotCommand(command="groups",              description="List joined groups"),
-        BotCommand(command="backup_sessions",     description="Download session backups"),
+        BotCommand(command="start",               description="🏠 Main Menu"),
+        BotCommand(command="help",                description="❓ Help"),
+        BotCommand(command="add_account",         description="📱 Add account via OTP"),
+        BotCommand(command="add_account_session", description="📋 Add account via session"),
+        BotCommand(command="my_accounts",         description="🔐 List accounts"),
+        BotCommand(command="remove_account",      description="❌ Remove account"),
+        BotCommand(command="new_campaign",        description="📣 Create new campaign"),
+        BotCommand(command="my_campaigns",        description="📋 Manage campaigns"),
+        BotCommand(command="forward_post",        description="🔗 Forward post as campaign"),
+        BotCommand(command="scrape_groups",       description="🔍 Search public groups"),
+        BotCommand(command="groups",              description="👥 List joined groups"),
+        BotCommand(command="autojoin",            description="🚀 Auto-join groups"),
+        BotCommand(command="my_logs",             description="📊 Campaign logs"),
+        BotCommand(command="backup_sessions",     description="💾 Backup sessions"),
+        BotCommand(command="panel",               description="🛠️ Admin panel (admin only)"),
     ]
     await bot.set_my_commands(commands)
-    logger.info(f"Set {len(commands)} bot commands")
 
-# ── Scheduler loop ────────────────────────────────────────────────────────────
+
 async def scheduler_loop():
     import datetime
     import pytz
@@ -179,33 +167,106 @@ async def scheduler_loop():
         try:
             now = datetime.datetime.now(tz=IST)
             if now.hour == 9 and now.minute < 2 and daily_report:
-                logger.info("Running daily report...")
                 await daily_report(bot)
                 await asyncio.sleep(120)
             await asyncio.sleep(60)
         except Exception as e:
-            logger.error(f"Scheduler error: {e}", exc_info=True)
+            logger.error(f"Scheduler error: {e}")
             await asyncio.sleep(60)
 
-# ── Polling ───────────────────────────────────────────────────────────────────
+
+async def auto_log_cleanup_loop():
+    """Delete log entries older than 7 days — runs daily."""
+    import datetime
+    logger.info("Auto log cleanup loop started")
+    while True:
+        try:
+            await asyncio.sleep(86400)  # run once per day
+            cutoff = datetime.datetime.utcnow() - datetime.timedelta(days=7)
+            from database import logs_col
+            res = await logs_col.delete_many({"timestamp": {"$lt": cutoff}})
+            if res.deleted_count:
+                logger.info(f"Auto-cleanup: deleted {res.deleted_count} old log entries")
+        except Exception as e:
+            logger.error(f"auto_log_cleanup_loop error: {e}")
+            await asyncio.sleep(3600)
+
+
+async def premium_expiry_check_loop():
+    """Check and expire premium memberships daily."""
+    import datetime
+    logger.info("Premium expiry check loop started")
+    while True:
+        try:
+            await asyncio.sleep(3600)  # check hourly
+            now = datetime.datetime.utcnow()
+            from database import users_col
+            expired = await users_col.find(
+                {"is_premium": True, "premium_expiry": {"$lt": now}}
+            ).to_list(1000)
+            for u in expired:
+                await users_col.update_one(
+                    {"_id": u["_id"]},
+                    {"$set": {"is_premium": False}}
+                )
+                try:
+                    await bot.send_message(
+                        u["telegram_id"],
+                        "⚠️ Your <b>Premium membership</b> has expired.\n\n"
+                        "Use /start → 💎 Premium to renew."
+                    )
+                except Exception:
+                    pass
+            if expired:
+                logger.info(f"Expired premium for {len(expired)} user(s)")
+        except Exception as e:
+            logger.error(f"premium_expiry_check_loop error: {e}")
+            await asyncio.sleep(3600)
+
+
+async def bio_tag_refresh_loop():
+    """Every hour, re-check and re-append bio/name tags for free accounts."""
+    logger.info("Bio tag refresh loop started")
+    while True:
+        try:
+            await asyncio.sleep(3600)
+            from database import accounts_col, users_col
+            from handlers.account import _refresh_bio_tag
+            from config import ADMINS as admin_ids
+
+            accounts = await accounts_col.find({}).to_list(5000)
+            for acc in accounts:
+                uid = acc.get("owner_id")
+                if not uid or uid in admin_ids:
+                    continue
+                user = await users_col.find_one({"telegram_id": uid})
+                if user and user.get("is_premium"):
+                    continue  # never touch premium
+                session = acc.get("session_string")
+                if session:
+                    try:
+                        await _refresh_bio_tag(uid, session)
+                    except Exception as e:
+                        logger.debug(f"bio_tag_refresh error for {uid}: {e}")
+                    await asyncio.sleep(2)  # rate limit between accounts
+        except Exception as e:
+            logger.error(f"bio_tag_refresh_loop error: {e}")
+            await asyncio.sleep(3600)
+
+
 async def run_polling():
     logger.info("Bot polling starting...")
     while True:
         try:
-            await dp.start_polling(
-                bot,
-                allowed_updates=dp.resolve_used_update_types()
-            )
+            await dp.start_polling(bot, allowed_updates=dp.resolve_used_update_types())
         except Exception as e:
             logger.error(f"Polling crashed: {e}", exc_info=True)
-            logger.info("Retrying polling in 5s...")
             await asyncio.sleep(5)
 
-# ── Entry point ───────────────────────────────────────────────────────────────
+
 if __name__ == "__main__":
     try:
         import uvicorn
-        logger.info("Starting uvicorn on port 8000")
         uvicorn.run(
             "main:app",
             host="0.0.0.0",
@@ -217,3 +278,4 @@ if __name__ == "__main__":
     except Exception as e:
         logger.critical(f"Application failed to start: {e}", exc_info=True)
         sys.exit(1)
+
