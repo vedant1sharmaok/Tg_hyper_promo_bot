@@ -1,6 +1,7 @@
 import logging
 from aiogram import Router, types, F
 from aiogram.filters import Command
+from aiogram.fsm.context import FSMContext
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 from database import (
@@ -534,6 +535,3 @@ async def cb_ai(call: types.CallbackQuery, state: FSMContext):
 
 def register_user_handlers(dp):
     dp.include_router(router)
-
-# needed for FSMContext type hint in callbacks above
-from aiogram.fsm.context import FSMContext  # noqa: E402
