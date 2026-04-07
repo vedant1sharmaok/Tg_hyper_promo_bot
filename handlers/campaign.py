@@ -10,7 +10,7 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 from bson import ObjectId
 
-from database import users_col, get_free_limits
+from database import users_col, get_free_limits, get_premium_limits
 from services.campaigns import (
     save_campaign, get_user_campaigns, delete_campaign, count_user_campaigns,
 )
@@ -136,8 +136,13 @@ async def safe_answer(call, text="", alert=False):
 
 async def _get_campaign_limit(uid):
     user = await users_col.find_one({"telegram_id": uid})
-    if user and (user.get("is_premium") or uid in ADMINS):
-        return 999
+    if user and user.get("is_premium"):
+        if uid not in ADMINS:
+            prem = await get_premium_limits()
+            if prem["campaigns"] == 0:
+                return 999  # unlimited
+            return prem["campaigns"]
+        return 999  # admins always unlimited
     lims = await get_free_limits()
     return lims["campaigns"]
 
