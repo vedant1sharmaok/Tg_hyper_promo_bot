@@ -23,11 +23,12 @@ class ScraperStates(StatesGroup):
 
 
 @router.message(Command("scrape_groups"))
-async def scrape_groups(msg: types.Message, state: FSMContext):
-    accounts = await get_user_accounts(msg.from_user.id)
+async def scrape_groups(msg: types.Message, state: FSMContext, uid_override: int = None):
+    uid = uid_override or msg.from_user.id
+    accounts = await get_user_accounts(uid)
     if not accounts:
         return await msg.answer("🔐 You must add an account first using /add_account")
-    await state.update_data(session=accounts[0]["session_string"])
+    await state.update_data(session=accounts[0]["session_string"], _uid=uid)
     await state.set_state(ScraperStates.waiting_for_keyword)
     await msg.answer("🔎 Enter a keyword to search public groups:")
 
@@ -65,9 +66,8 @@ async def select_groups(msg: types.Message, state: FSMContext):
     data   = await state.get_data()
     groups = data.get("groups", [])
     try:
-        nums     = [int(n.strip()) for n in msg.text.split(",")]
-        selected = [groups[n - 1]["username"] for n in nums]
-        # Format as @username links
+        nums      = [int(n.strip()) for n in msg.text.split(",")]
+        selected  = [groups[n - 1]["username"] for n in nums]
         formatted = ", ".join(f"@{u}" for u in selected)
         await msg.answer(
             f"✅ <b>Selected Groups:</b>\n\n{formatted}\n\n"
@@ -80,8 +80,9 @@ async def select_groups(msg: types.Message, state: FSMContext):
 
 
 @router.message(Command("groups"))
-async def list_joined_groups(msg: types.Message):
-    accounts = await get_user_accounts(msg.from_user.id)
+async def list_joined_groups(msg: types.Message, uid_override: int = None):
+    uid = uid_override or msg.from_user.id
+    accounts = await get_user_accounts(uid)
     if not accounts:
         return await msg.answer("🔐 No accounts linked. Use /add_account first.")
     session = accounts[0]["session_string"]
@@ -94,22 +95,15 @@ async def list_joined_groups(msg: types.Message):
     if not groups:
         return await msg.answer("📭 No public groups found for your account.")
 
-    # Format as @username mentions (max 50)
     formatted = []
     for g in groups[:50]:
-        if not g.startswith("@"):
-            formatted.append(f"@{g}")
-        else:
-            formatted.append(g)
+        formatted.append(g if g.startswith("@") else f"@{g}")
 
-    # Send in chunks to avoid message length limit
-    chunk = []
-    chunks = []
+    chunk = []; chunks = []
     for f in formatted:
         chunk.append(f)
         if len(chunk) == 10:
-            chunks.append(chunk)
-            chunk = []
+            chunks.append(chunk); chunk = []
     if chunk:
         chunks.append(chunk)
 
@@ -117,7 +111,6 @@ async def list_joined_groups(msg: types.Message):
         header = f"👥 <b>Joined Public Groups (Part {i+1}):</b>\n\n" if i == 0 else ""
         await msg.answer(header + ", ".join(ch))
 
-    # Offer select-all button
     builder = InlineKeyboardBuilder()
     builder.row(InlineKeyboardButton(
         text="✅ Select All for Campaign",
@@ -132,11 +125,12 @@ async def cb_scraper_select_all(call: types.CallbackQuery):
 
 
 @router.message(Command("autojoin"))
-async def autojoin_start(msg: types.Message, state: FSMContext):
-    accounts = await get_user_accounts(msg.from_user.id)
+async def autojoin_start(msg: types.Message, state: FSMContext, uid_override: int = None):
+    uid = uid_override or msg.from_user.id
+    accounts = await get_user_accounts(uid)
     if not accounts:
         return await msg.answer("🔐 No accounts linked. Use /add_account first.")
-    await state.update_data(session=accounts[0]["session_string"])
+    await state.update_data(session=accounts[0]["session_string"], _uid=uid)
     await state.set_state(ScraperStates.waiting_for_join_list)
     await msg.answer(
         "📋 Send group usernames to join (comma or newline separated):\n"
@@ -152,8 +146,7 @@ async def autojoin_execute(msg: types.Message, state: FSMContext):
     groups  = [g.strip() for g in raw.split(",") if g.strip()]
     if not groups:
         await msg.answer("⚠️ No valid groups provided.")
-        await state.clear()
-        return
+        await state.clear(); return
 
     await msg.answer(f"⏳ Attempting to join {len(groups)} groups (45s delay between each)...")
     try:
@@ -161,8 +154,7 @@ async def autojoin_execute(msg: types.Message, state: FSMContext):
     except Exception as e:
         logger.error(f"join_groups error: {e}")
         await msg.answer(f"⚠️ Error: {e}")
-        await state.clear()
-        return
+        await state.clear(); return
 
     joined = [r for r in results if not r.startswith("Failed") and not r.startswith("FloodWait")]
     failed = [r for r in results if r.startswith("Failed") or r.startswith("FloodWait")]
@@ -186,9 +178,9 @@ async def _search_public_groups(session_str: str, keyword: str) -> list:
             username = getattr(chat, "username", None)
             if username:
                 results.append({
-                    "name":     getattr(chat, "title", username),
+                    "name":    getattr(chat, "title", username),
                     "username": username,
-                    "members":  getattr(chat, "participants_count", 0),
+                    "members": getattr(chat, "participants_count", 0),
                 })
     finally:
         await client.disconnect()
