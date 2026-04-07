@@ -155,7 +155,7 @@ users = await users_col.find({}).sort(”_id”,-1).to_list(25)
 txt = “👥 <b>Recent 25 Users</b>\n\n”
 for u in users:
 badge = “💎” if u.get(“is_premium”) else “🆓”
-txt += f”{badge} <code>{u[‘telegram_id’]}</code> @{u.get(‘username’,’?’)} — {u.get(‘first_name’,’’)}\n”
+txt += f”{badge} <code>{u[‘telegram_id’]}</code> @{u.get(‘username’,’?’)} - {u.get(‘first_name’,’’)}\n”
 try: await call.message.edit_text(txt, reply_markup=_back(“adm_users”,“🔙 Users”))
 except Exception: await call.message.answer(txt, reply_markup=_back(“adm_users”,“🔙 Users”))
 
@@ -170,7 +170,7 @@ txt = “💎 <b>Premium Users</b>\n\n”
 for u in users:
 exp = u.get(“premium_expiry”)
 exp_txt = exp.strftime(”%Y-%m-%d”) if isinstance(exp, datetime.datetime) else “∞”
-txt += f”<code>{u[‘telegram_id’]}</code> @{u.get(‘username’,’?’)} — exp {exp_txt}\n”
+txt += f”<code>{u[‘telegram_id’]}</code> @{u.get(‘username’,’?’)} - exp {exp_txt}\n”
 try: await call.message.edit_text(txt, reply_markup=_back(“adm_users”,“🔙 Users”))
 except Exception: await call.message.answer(txt, reply_markup=_back(“adm_users”,“🔙 Users”))
 
@@ -450,7 +450,7 @@ await cb_autojoin(call)
 def _media_type_label(doc):
 if not doc: return “None”
 cap = (doc.get(“caption”) or “”)[:50]
-return f”Type: <b>{doc[‘media_type’]}</b>” + (f” — <i>{cap}</i>” if cap else “”)
+return f”Type: <b>{doc[‘media_type’]}</b>” + (f” - <i>{cap}</i>” if cap else “”)
 
 @router.callback_query(F.data == “adm_welcome_media”)
 async def cb_welcome_media(call: types.CallbackQuery):
@@ -497,7 +497,7 @@ await call.message.answer(
 “✏️ <b>Set Start Page Caption/Text</b>\n\n”
 “Send the text you want to show on the /start page.\n”
 “HTML is supported: <b>bold</b>, <i>italic</i>, <code>code</code>\n\n”
-“<i>(This updates the caption/text only — media is kept as-is.)</i>”
+“<i>(This updates the caption/text only - media is kept as-is.)</i>”
 )
 
 @router.message(AdminStates.welcome_media)
@@ -598,7 +598,7 @@ await call.message.answer(
 “✏️ <b>Set Main Menu Caption/Text</b>\n\n”
 “Send the text you want to show on the main menu.\n”
 “HTML is supported: <b>bold</b>, <i>italic</i>, <code>code</code>\n\n”
-“<i>(This updates the caption/text only — media is kept as-is.)</i>”
+“<i>(This updates the caption/text only - media is kept as-is.)</i>”
 )
 
 @router.message(AdminStates.welcome_media_home)
@@ -761,7 +761,7 @@ txt = "💎 <b>Premium Plans</b>\n\n"
 for p in plans:
     acc  = "∞" if p.get("accounts",  0) == 0 else str(p["accounts"])
     camp = "∞" if p.get("campaigns", 0) == 0 else str(p["campaigns"])
-    txt += f"• <b>{p['name']}</b> — ⭐{p['stars']} / {p['days']}d | 📱{acc} | 📣{camp}\n"
+    txt += f"• <b>{p['name']}</b> - ⭐{p['stars']} / {p['days']}d | 📱{acc} | 📣{camp}\n"
 if not plans:
     txt += "No plans yet. Add one!"
 
@@ -1025,7 +1025,7 @@ return await call.message.answer(“No campaigns.”, reply_markup=_back())
 txt = “📣 <b>All Campaigns (latest 20)</b>\n\n”
 for c in camps:
 icon = {“active”:“▶️”,“paused”:“⏸”,“stopped”:“⏹”}.get(c.get(“status”,“stopped”),“❓”)
-txt += f”{icon} <b>{c[‘name’]}</b> — owner <code>{c[‘owner_id’]}</code>\n”
+txt += f”{icon} <b>{c[‘name’]}</b> - owner <code>{c[‘owner_id’]}</code>\n”
 try: await call.message.edit_text(txt, reply_markup=_back())
 except Exception: await call.message.answer(txt, reply_markup=_back())
 
@@ -1038,7 +1038,7 @@ if not accs:
 return await call.message.answer(“No accounts.”, reply_markup=_back())
 txt = “🔐 <b>All Accounts (latest 25)</b>\n\n”
 for a in accs:
-txt += f”📱 <code>{a.get(‘phone’,’?’)}</code> @{a.get(‘username’,’?’)} — owner <code>{a.get(‘owner_id’,’?’)}</code>\n”
+txt += f”📱 <code>{a.get(‘phone’,’?’)}</code> @{a.get(‘username’,’?’)} - owner <code>{a.get(‘owner_id’,’?’)}</code>\n”
 try: await call.message.edit_text(txt, reply_markup=_back())
 except Exception: await call.message.answer(txt, reply_markup=_back())
 
