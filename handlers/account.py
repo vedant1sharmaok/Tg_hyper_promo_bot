@@ -6,7 +6,7 @@ from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import StatesGroup, State
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
-from database import users_col, get_free_limits, get_auto_join_channels, get_bot_username, accounts_col
+from database import users_col, get_free_limits, get_premium_limits, get_auto_join_channels, get_bot_username, accounts_col
 from services.accounts import save_account, get_user_accounts, remove_account
 from config import ADMINS
 
@@ -67,17 +67,34 @@ def make_numpad(current: str = "") -> InlineKeyboardMarkup:
 
 
 async def _check_account_limit(uid: int, bot) -> bool:
-    user = await users_col.find_one({"telegram_id": uid})
-    if user and (user.get("is_premium") or uid in ADMINS):
-        return True
-    lims  = await get_free_limits()
+    user  = await users_col.find_one({"telegram_id": uid})
     count = await accounts_col.count_documents({"owner_id": uid})
+
+    if uid in ADMINS:
+        return True  # admins always unlimited
+
+    if user and user.get("is_premium"):
+        prem = await get_premium_limits()
+        limit = prem["accounts"]
+        if limit == 0:
+            return True  # 0 = unlimited
+        if count >= limit:
+            await bot.send_message(
+                uid,
+                f"❌ <b>Account limit reached!</b>\n\n"
+                f"Your Premium plan allows up to <b>{limit}</b> accounts.\n"
+                "Contact admin to upgrade your plan."
+            )
+            return False
+        return True
+
+    lims = await get_free_limits()
     if count >= lims["accounts"]:
         await bot.send_message(
             uid,
             f"❌ <b>Account limit reached!</b>\n\n"
             f"Free users can add up to <b>{lims['accounts']}</b> accounts.\n"
-            "Upgrade to 💎 Premium for unlimited accounts."
+            "Upgrade to 💎 Premium for more accounts."
         )
         return False
     return True
