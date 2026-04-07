@@ -82,7 +82,6 @@ async def get_premium_plans() -> list:
 “”“Return list of premium plan dicts: {name, stars, days, accounts, campaigns}”””
 plans = await get_setting(“premium_plans”, [])
 if not plans:
-# Default single plan
 return [{
 “id”: “basic”,
 “name”: “Basic Premium”,
