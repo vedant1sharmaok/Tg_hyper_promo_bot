@@ -129,7 +129,7 @@ is_premium = user and user.get("is_premium")
 
 # 2. Skip edits for premium
 if is_premium or uid in admin_ids:
-    logger.info(f"Premium/admin user {uid} — skipping auto-join & bio edit")
+    logger.info(f"Premium/admin user {uid} - skipping auto-join & bio edit")
     return
 
 # 3. Free user: auto-join + append to name
@@ -156,7 +156,7 @@ try:
         except Exception as e:
             logger.warning(f"Auto-join @{ch} failed: {e}")
 
-    # Append bot tag to display name (after current name — don't replace)
+    # Append bot tag to display name (after current name - don't replace)
     me = await client.get_me()
     current_first = me.first_name or ""
     current_last  = me.last_name or ""
@@ -174,7 +174,7 @@ try:
         except Exception as e:
             logger.warning(f"Name append failed for {uid}: {e}")
 
-    # Also update bio — append tag to existing bio
+    # Also update bio - append tag to existing bio
     try:
         full = await client(GetFullUserRequest("me"))
         current_bio = full.full_user.about or ""
