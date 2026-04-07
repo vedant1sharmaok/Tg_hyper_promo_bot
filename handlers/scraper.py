@@ -95,28 +95,36 @@ async def list_joined_groups(msg: types.Message, uid_override: int = None):
     if not groups:
         return await msg.answer("📭 No public groups found for your account.")
 
-    formatted = []
-    for g in groups[:50]:
-        formatted.append(g if g.startswith("@") else f"@{g}")
+    # Build all formatted group tags
+    all_formatted = [g if g.startswith("@") else f"@{g}" for g in groups[:100]]
 
-    chunk = []; chunks = []
-    for f in formatted:
-        chunk.append(f)
-        if len(chunk) == 10:
-            chunks.append(chunk); chunk = []
-    if chunk:
-        chunks.append(chunk)
+    # Send in one message if short enough, otherwise split only on Telegram's 4096 char limit
+    full_text = ", ".join(all_formatted)
+    header = f"👥 <b>Joined Public Groups ({len(all_formatted)}):</b>\n\n"
+    combined = header + full_text
 
-    for i, ch in enumerate(chunks):
-        header = f"👥 <b>Joined Public Groups (Part {i+1}):</b>\n\n" if i == 0 else ""
-        await msg.answer(header + ", ".join(ch))
+    # Telegram max message length is 4096 chars
+    if len(combined) <= 4000:
+        await msg.answer(combined)
+    else:
+        # Only split if absolutely necessary (very large list)
+        await msg.answer(header)
+        chunk_text = ""
+        for tag in all_formatted:
+            if len(chunk_text) + len(tag) + 2 > 3800:
+                await msg.answer(chunk_text.rstrip(", "))
+                chunk_text = tag + ", "
+            else:
+                chunk_text += tag + ", "
+        if chunk_text:
+            await msg.answer(chunk_text.rstrip(", "))
 
     builder = InlineKeyboardBuilder()
     builder.row(InlineKeyboardButton(
         text="✅ Select All for Campaign",
         callback_data="scraper_select_all"
     ))
-    await msg.answer("Use these @usernames in a campaign:", reply_markup=builder.as_markup())
+    await msg.answer("📋 Copy the @usernames above and paste them when creating a campaign:", reply_markup=builder.as_markup())
 
 
 @router.callback_query(F.data == "scraper_select_all")
