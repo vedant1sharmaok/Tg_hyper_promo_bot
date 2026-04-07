@@ -48,6 +48,17 @@ async def get_free_limits():
         "campaigns": await get_setting("free_campaign_limit", 2),
     }
 
+async def get_premium_limits():
+    """Limits for premium users. 0 = unlimited."""
+    return {
+        "accounts":  await get_setting("premium_account_limit",  0),
+        "campaigns": await get_setting("premium_campaign_limit", 0),
+    }
+
+async def get_payment_maintenance() -> bool:
+    """Returns True if payment system is under maintenance."""
+    return bool(await get_setting("payment_maintenance", False))
+
 
 async def get_force_join_channels():
     docs = await force_join_col.find({}).to_list(50)
