@@ -5,7 +5,8 @@ from aiogram.fsm.context import FSMContext
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 from database import (
-    users_col, get_force_join_channels, get_setting, welcome_media_col
+    users_col, get_force_join_channels, get_setting, welcome_media_col,
+    get_payment_maintenance,
 )
 from config import ADMINS
 
@@ -114,7 +115,7 @@ async def _send_welcome(msg, uid):
     is_premium = bool(user and user.get("is_premium"))
     media_doc  = await welcome_media_col.find_one({"type": "start"})
 
-    caption = (
+    default_caption = (
         f"{'💎 <b>Premium Member</b> — Welcome back!\n\n' if is_premium else ''}"
         "👋 <b>Welcome to TG Hyper Promo Bot!</b>\n\n"
         "Automate Telegram promotions with multiple accounts.\n\n"
@@ -125,19 +126,50 @@ async def _send_welcome(msg, uid):
     if media_doc:
         mtype = media_doc.get("media_type")
         fid   = media_doc.get("file_id")
-        cap   = media_doc.get("caption") or caption
+        cap   = media_doc.get("caption") or default_caption
         try:
             if mtype == "photo":
-                await msg.answer_photo(fid, caption=cap, reply_markup=kb); return
+                await msg.answer_photo(fid, caption=cap, reply_markup=kb, parse_mode="HTML"); return
             elif mtype == "video":
-                await msg.answer_video(fid, caption=cap, reply_markup=kb); return
+                await msg.answer_video(fid, caption=cap, reply_markup=kb, parse_mode="HTML"); return
             elif mtype == "sticker":
                 await msg.answer_sticker(fid)
                 await msg.answer(cap, reply_markup=kb); return
+            elif mtype == "document":
+                await msg.answer_document(fid, caption=cap, reply_markup=kb, parse_mode="HTML"); return
         except Exception as e:
             logger.warning(f"Welcome media send failed: {e}")
 
-    await msg.answer(caption, reply_markup=kb)
+    await msg.answer(default_caption, reply_markup=kb)
+
+
+async def _send_home(msg, uid):
+    """Send main menu — uses home media if set, else plain text."""
+    user       = await users_col.find_one({"telegram_id": uid})
+    is_admin   = uid in ADMINS or (user and user.get("is_admin"))
+    is_premium = bool(user and user.get("is_premium"))
+    media_doc  = await welcome_media_col.find_one({"type": "home"})
+    kb         = main_menu_keyboard(is_admin, is_premium)
+    default_text = "🏠 <b>Main Menu</b>"
+
+    if media_doc:
+        mtype = media_doc.get("media_type")
+        fid   = media_doc.get("file_id")
+        cap   = media_doc.get("caption") or default_text
+        try:
+            if mtype == "photo":
+                await msg.answer_photo(fid, caption=cap, reply_markup=kb, parse_mode="HTML"); return
+            elif mtype == "video":
+                await msg.answer_video(fid, caption=cap, reply_markup=kb, parse_mode="HTML"); return
+            elif mtype == "sticker":
+                await msg.answer_sticker(fid)
+                await msg.answer(cap, reply_markup=kb); return
+            elif mtype == "document":
+                await msg.answer_document(fid, caption=cap, reply_markup=kb, parse_mode="HTML"); return
+        except Exception as e:
+            logger.warning(f"Home media send failed: {e}")
+
+    await msg.answer(default_text, reply_markup=kb)
 
 
 # ── Main Menu return ──────────────────────────────────────────────────────────
@@ -145,14 +177,11 @@ async def _send_welcome(msg, uid):
 @router.callback_query(F.data == "menu_main")
 async def cb_menu_main(call: types.CallbackQuery):
     await call.answer()
-    user       = await users_col.find_one({"telegram_id": call.from_user.id})
-    is_admin   = call.from_user.id in ADMINS or (user and user.get("is_admin"))
-    is_premium = bool(user and user.get("is_premium"))
-    kb = main_menu_keyboard(is_admin, is_premium)
     try:
-        await call.message.edit_text("🏠 <b>Main Menu</b>", reply_markup=kb)
+        await call.message.delete()
     except Exception:
-        await call.message.answer("🏠 <b>Main Menu</b>", reply_markup=kb)
+        pass
+    await _send_home(call.message, call.from_user.id)
 
 
 # ── Accounts sub-menu ─────────────────────────────────────────────────────────
@@ -343,7 +372,13 @@ async def cb_menu_premium(call: types.CallbackQuery):
 
 @router.callback_query(F.data.startswith("pay_stars_"))
 async def cb_pay_stars(call: types.CallbackQuery):
-    stars = int(call.data.split("_")[-1]); await call.answer()
+    await call.answer()
+    if await get_payment_maintenance():
+        await call.message.answer(
+            "🚧 <b>Payment system is under maintenance.</b>\n\n"
+            "Please try again later or contact the admin.",
+        ); return
+    stars = int(call.data.split("_")[-1])
     await call.message.answer_invoice(
         title="💎 Premium Membership",
         description="Unlimited accounts, campaigns, coloured buttons, and more.",
@@ -373,6 +408,11 @@ async def successful_payment(msg: types.Message):
 @router.callback_query(F.data == "pay_manual")
 async def cb_pay_manual(call: types.CallbackQuery):
     await call.answer()
+    if await get_payment_maintenance():
+        await call.message.answer(
+            "🚧 <b>Payment system is under maintenance.</b>\n\n"
+            "Please try again later or contact the admin.",
+        ); return
     crypto = await get_setting("crypto_address","Not configured")
     upi    = await get_setting("upi_id","Not configured")
     stars  = await get_setting("stars_price",500)
