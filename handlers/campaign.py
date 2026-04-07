@@ -140,7 +140,7 @@ return b.as_markup()
 
 BUTTON_INSTRUCTIONS = (
 “🎨 <b>Add Coloured Buttons</b> (optional)\n\n”
-“Format — one button per line:\n”
+“Format - one button per line:\n”
 “<code>Button Text | https://url | color</code>\n\n”
 “Colors: <b>blue</b>, <b>green</b>, <b>red</b>, <b>orange</b>\n\n”
 “Example:\n”
@@ -183,13 +183,13 @@ f”❌ <b>Campaign limit reached ({count}/{limit})!</b>\n\n”
 )
 await state.update_data(_uid=uid)
 await state.set_state(CampaignWizard.name)
-await _safe_send(msg, “📣 <b>New Campaign Wizard</b>\n\n📝 Step 1 — Enter a name for this campaign:”)
+await _safe_send(msg, “📣 <b>New Campaign Wizard</b>\n\n📝 Step 1 - Enter a name for this campaign:”)
 
 @router.message(CampaignWizard.name)
 async def step_name(msg: types.Message, state: FSMContext):
 await state.update_data(name=msg.text.strip())
 await state.set_state(CampaignWizard.text)
-await _safe_send(msg, “✍️ Step 2 — Enter the <b>message text</b>:\n(HTML formatting supported: <b>bold</b>, <i>italic</i>, <code>code</code>)”)
+await _safe_send(msg, “✍️ Step 2 - Enter the <b>message text</b>:\n(HTML formatting supported: <b>bold</b>, <i>italic</i>, <code>code</code>)”)
 
 @router.message(CampaignWizard.text)
 async def step_text(msg: types.Message, state: FSMContext):
@@ -198,7 +198,7 @@ await msg.answer(“⚠️ Please send a text message for the campaign content.�
 return
 await state.update_data(text=msg.text)
 await state.set_state(CampaignWizard.buttons)
-await _safe_send(msg, f”🎨 Step 3 — {BUTTON_INSTRUCTIONS}”)
+await _safe_send(msg, f”🎨 Step 3 - {BUTTON_INSTRUCTIONS}”)
 
 @router.message(CampaignWizard.buttons)
 async def step_buttons(msg: types.Message, state: FSMContext):
@@ -211,12 +211,12 @@ await state.update_data(buttons=parsed)
 if parsed:
 await msg.answer(
 f”✅ {len(parsed)} button(s) added:\n” +
-“\n”.join(f”{btn[‘color’]} — {btn[‘text’]} → {btn[‘url’]}” for btn in parsed)
+“\n”.join(f”{btn[‘color’]} - {btn[‘text’]} → {btn[‘url’]}” for btn in parsed)
 )
 await state.set_state(CampaignWizard.media)
 b = InlineKeyboardBuilder()
 b.row(InlineKeyboardButton(text=“⏭ Skip Media”, callback_data=“media_skip”))
-await _safe_send(msg, “📎 Step 4 — Attach media (photo/video/sticker) or tap Skip:”, reply_markup=b.as_markup())
+await _safe_send(msg, “📎 Step 4 - Attach media (photo/video/sticker) or tap Skip:”, reply_markup=b.as_markup())
 
 @router.callback_query(F.data == “media_skip”, CampaignWizard.media)
 async def media_skip(call: types.CallbackQuery, state: FSMContext):
@@ -241,7 +241,7 @@ await state.set_state(CampaignWizard.groups)
 b = InlineKeyboardBuilder()
 b.row(InlineKeyboardButton(text=“🌐 All Joined Groups”, callback_data=“groups_all”))
 await msg.answer(
-“👥 Step 5 — Enter <b>target group usernames</b> (comma or newline separated):\n”
+“👥 Step 5 - Enter <b>target group usernames</b> (comma or newline separated):\n”
 “Example: <code>@group1, @group2, group3</code>\n\n”
 “Or tap <b>All Joined Groups</b> to use every group your accounts have joined:”,
 reply_markup=b.as_markup()
@@ -272,7 +272,7 @@ await state.update_data(groups=all_groups, selected_phones=[], all_accounts=acco
 await state.set_state(CampaignWizard.accounts)
 await call.message.answer(
 f”✅ Found <b>{len(all_groups)}</b> joined groups.\n\n”
-“🔐 Step 6 — Choose which accounts to use:”,
+“🔐 Step 6 - Choose which accounts to use:”,
 reply_markup=account_picker_keyboard(accounts, [])
 )
 
@@ -289,7 +289,7 @@ if not accounts:
 await msg.answer(“❌ No accounts linked. Add one first.”); await state.clear(); return
 await state.update_data(groups=groups, selected_phones=[], all_accounts=accounts)
 await state.set_state(CampaignWizard.accounts)
-await msg.answer(“🔐 Step 6 — Choose which accounts to use:”, reply_markup=account_picker_keyboard(accounts, []))
+await msg.answer(“🔐 Step 6 - Choose which accounts to use:”, reply_markup=account_picker_keyboard(accounts, []))
 
 @router.callback_query(F.data.startswith(“acc_toggle:”), CampaignWizard.accounts)
 async def acc_toggle(call: types.CallbackQuery, state: FSMContext):
@@ -308,7 +308,7 @@ async def acc_all(call: types.CallbackQuery, state: FSMContext):
 await safe_answer(call, “🌐 All accounts selected”)
 await state.update_data(accounts_used=”/all”)
 await state.set_state(CampaignWizard.delay_groups)
-try: await call.message.edit_text(“⏱️ Step 7 — Delay between groups (seconds):”)
+try: await call.message.edit_text(“⏱️ Step 7 - Delay between groups (seconds):”)
 except Exception: pass
 
 @router.callback_query(F.data == “acc_confirm”, CampaignWizard.accounts)
@@ -319,7 +319,7 @@ await safe_answer(call, “⚠️ Select at least one or tap ‘Use ALL’.”, 
 await safe_answer(call, f”✅ {len(sel)} confirmed”)
 await state.update_data(accounts_used=”,”.join(sel))
 await state.set_state(CampaignWizard.delay_groups)
-try: await call.message.edit_text(“⏱️ Step 7 — Delay between groups (seconds):”)
+try: await call.message.edit_text(“⏱️ Step 7 - Delay between groups (seconds):”)
 except Exception: pass
 
 @router.message(CampaignWizard.delay_groups)
@@ -327,7 +327,7 @@ async def step_delay_groups(msg: types.Message, state: FSMContext):
 try: await state.update_data(delay_groups=int(msg.text))
 except ValueError: await msg.answer(“⚠️ Enter a number:”); return
 await state.set_state(CampaignWizard.delay_messages)
-await msg.answer(“⏳ Step 8 — Delay between messages within each group (seconds):”)
+await msg.answer(“⏳ Step 8 - Delay between messages within each group (seconds):”)
 
 @router.message(CampaignWizard.delay_messages)
 async def step_delay_messages(msg: types.Message, state: FSMContext):
@@ -335,7 +335,7 @@ try: await state.update_data(delay_messages=int(msg.text))
 except ValueError: await msg.answer(“⚠️ Enter a number:”); return
 await state.set_state(CampaignWizard.repeat_interval)
 await msg.answer(
-“🔁 Step 9 — <b>Repeat interval</b> (seconds between full cycles):\n”
+“🔁 Step 9 - <b>Repeat interval</b> (seconds between full cycles):\n”
 “• <code>3600</code> = every hour  •  <code>0</code> = run once”
 )
 
@@ -352,7 +352,7 @@ data = await state.get_data()
 uid  = data.get("_uid") or msg.from_user.id
 buttons_data = data.get("buttons", [])
 
-# Safety guards — ensure required fields exist before saving
+# Safety guards - ensure required fields exist before saving
 if not data.get("name"):
     await msg.answer("❌ Campaign name is missing. Please start over with /new_campaign.")
     await state.clear(); return
@@ -683,10 +683,10 @@ logs = await db.logs.find(
 if not logs: await call.message.answer(f”📭 No logs yet for <b>{campaign[‘name’]}</b>.”); return
 sent   = sum(1 for l in logs if l[“status”] == “success”)
 failed = sum(1 for l in logs if l[“status”] != “success”)
-text = f”📊 <b>Last 10 logs — {campaign[‘name’]}</b>\n✅ {sent}  ❌ {failed}\n\n”
+text = f”📊 <b>Last 10 logs - {campaign[‘name’]}</b>\n✅ {sent}  ❌ {failed}\n\n”
 for l in logs:
 ts = l[“timestamp”].strftime(”%m-%d %H:%M”) if “timestamp” in l else “?”
-text += f”{‘✅’ if l[‘status’] == ‘success’ else ‘❌’} @{l[‘group’]} — {ts}\n”
+text += f”{‘✅’ if l[‘status’] == ‘success’ else ‘❌’} @{l[‘group’]} - {ts}\n”
 await call.message.answer(text)
 except Exception as e:
 try: await call.message.answer(f”⚠️ Error: {e}”)
