@@ -6,16 +6,13 @@ campaigns_col = db.campaigns
 
 
 async def save_campaign(
-    owner_id,
-    name,
-    text,
-    media_path,
-    target_groups,
-    accounts_used,
-    delay_group,
-    delay_msg,
-    repeat_interval: int = 0,       # seconds between full cycles; 0 = run once
+    owner_id, name, text, media_path, target_groups, accounts_used,
+    delay_group, delay_msg, repeat_interval: int = 0,
     forward_from: str | None = None,
+    forwarded_from: str | None = None,
+    forwarded_msg_id: int | None = None,
+    media_type: str | None = None,
+    buttons: list | None = None,
 ):
     doc = {
         "owner_id":                  owner_id,
@@ -27,7 +24,11 @@ async def save_campaign(
         "interval_between_groups":   delay_group,
         "interval_between_messages": delay_msg,
         "repeat_interval":           repeat_interval,
-        "forward_from":              forward_from,
+        "forward_from":              forward_from or forwarded_from,
+        "forwarded_from":            forwarded_from,
+        "forwarded_msg_id":          forwarded_msg_id,
+        "media_type":                media_type,
+        "buttons":                   buttons or [],
         "status":                    "active",
         "created_at":                datetime.utcnow(),
     }
@@ -38,10 +39,8 @@ async def save_campaign(
 async def get_user_campaigns(user_id):
     return await campaigns_col.find({"owner_id": user_id}).to_list(100)
 
-
 async def count_user_campaigns(user_id) -> int:
     return await campaigns_col.count_documents({"owner_id": user_id})
-
 
 async def update_campaign_status(user_id, name: str, new_status: str):
     await campaigns_col.update_one(
@@ -49,10 +48,8 @@ async def update_campaign_status(user_id, name: str, new_status: str):
         {"$set": {"status": new_status}}
     )
 
-
 async def delete_campaign(campaign_id: str):
     await campaigns_col.delete_one({"_id": ObjectId(campaign_id)})
-
 
 async def get_active_campaigns():
     return await campaigns_col.find({"status": "active"}).to_list(200)
