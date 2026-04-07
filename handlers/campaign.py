@@ -166,6 +166,9 @@ async def step_name(msg: types.Message, state: FSMContext):
 
 @router.message(CampaignWizard.text)
 async def step_text(msg: types.Message, state: FSMContext):
+    if not msg.text:
+        await msg.answer("⚠️ Please send a text message for the campaign content.")
+        return
     await state.update_data(text=msg.text)
     await state.set_state(CampaignWizard.buttons)
     await msg.answer(f"🎨 Step 3 — {BUTTON_INSTRUCTIONS}")
@@ -321,9 +324,20 @@ async def step_repeat_interval(msg: types.Message, state: FSMContext):
     uid  = data.get("_uid") or msg.from_user.id
     buttons_data = data.get("buttons", [])
 
+    # Safety guards — ensure required fields exist before saving
+    if not data.get("name"):
+        await msg.answer("❌ Campaign name is missing. Please start over with /new_campaign.")
+        await state.clear(); return
+    if not data.get("text") and not data.get("media"):
+        await msg.answer("❌ Campaign has no text or media. Please start over with /new_campaign.")
+        await state.clear(); return
+    if not data.get("groups"):
+        await msg.answer("❌ No target groups selected. Please start over with /new_campaign.")
+        await state.clear(); return
+
     campaign_id = await save_campaign(
         owner_id=uid, name=data["name"],
-        text=data["text"], media_path=data.get("media"),
+        text=data.get("text", ""), media_path=data.get("media"),
         target_groups=data["groups"], accounts_used=data.get("accounts_used", "/all"),
         delay_group=data["delay_groups"], delay_msg=data["delay_messages"],
         repeat_interval=ri, media_type=data.get("media_type"),
