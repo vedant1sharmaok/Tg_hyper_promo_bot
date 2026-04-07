@@ -513,19 +513,19 @@ async def cb_acc_backup(call: types.CallbackQuery):
 async def cb_scraper_search(call: types.CallbackQuery, state: FSMContext):
     await call.answer()
     from handlers.scraper import scrape_groups
-    await scrape_groups(call.message, state)
+    await scrape_groups(call.message, state, uid_override=call.from_user.id)
 
 @router.callback_query(F.data == "scraper_groups")
 async def cb_scraper_groups(call: types.CallbackQuery):
     await call.answer()
     from handlers.scraper import list_joined_groups
-    await list_joined_groups(call.message)
+    await list_joined_groups(call.message, uid_override=call.from_user.id)
 
 @router.callback_query(F.data == "scraper_autojoin")
 async def cb_scraper_autojoin(call: types.CallbackQuery, state: FSMContext):
     await call.answer()
     from handlers.scraper import autojoin_start
-    await autojoin_start(call.message, state)
+    await autojoin_start(call.message, state, uid_override=call.from_user.id)
 
 @router.callback_query(F.data.startswith("ai_"))
 async def cb_ai(call: types.CallbackQuery, state: FSMContext):
