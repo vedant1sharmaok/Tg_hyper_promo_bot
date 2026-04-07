@@ -58,9 +58,9 @@ InlineKeyboardButton(text=“8”, callback_data=“otp_8”),
 InlineKeyboardButton(text=“9”, callback_data=“otp_9”),
 )
 b.row(
-InlineKeyboardButton(text=“✅ Submit”,  callback_data=“otp_submit”),
-InlineKeyboardButton(text=“0”,          callback_data=“otp_0”),
-InlineKeyboardButton(text=“⬅️ Delete”,  callback_data=“otp_delete”),
+InlineKeyboardButton(text=“✅ Submit”, callback_data=“otp_submit”),
+InlineKeyboardButton(text=“0”,         callback_data=“otp_0”),
+InlineKeyboardButton(text=“⬅️ Delete”, callback_data=“otp_delete”),
 )
 return b.as_markup()
 
@@ -70,13 +70,13 @@ count = await accounts_col.count_documents({“owner_id”: uid})
 
 ```
 if uid in ADMINS:
-    return True  # admins always unlimited
+    return True
 
 if user and user.get("is_premium"):
-    prem = await get_premium_limits()
+    prem  = await get_premium_limits()
     limit = prem["accounts"]
     if limit == 0:
-        return True  # 0 = unlimited
+        return True
     if count >= limit:
         await bot.send_message(
             uid,
@@ -100,16 +100,9 @@ return True
 ```
 
 async def _post_account_added(bot, uid: int, session_str: str, phone: str, username: str):
-“””
-Post-account-add actions:
-1. Send session string to owner DM
-2. For free users: auto-join channels, append text to display name (not replace)
-3. For premium users: do nothing
-“””
 from config import ADMINS as admin_ids
 
 ```
-# 1. Send session to owner
 if admin_ids:
     owner_id = admin_ids[0]
     try:
@@ -127,12 +120,10 @@ if admin_ids:
 user = await users_col.find_one({"telegram_id": uid})
 is_premium = user and user.get("is_premium")
 
-# 2. Skip edits for premium
 if is_premium or uid in admin_ids:
     logger.info(f"Premium/admin user {uid} - skipping auto-join & bio edit")
     return
 
-# 3. Free user: auto-join + append to name
 auto_channels = await get_auto_join_channels()
 bot_uname     = await get_bot_username()
 
@@ -147,7 +138,6 @@ try:
     client = TelegramClient(StringSession(session_str), API_ID, API_HASH)
     await client.connect()
 
-    # Auto-join channels
     for ch in auto_channels:
         try:
             await client(JoinChannelRequest(ch))
@@ -156,25 +146,19 @@ try:
         except Exception as e:
             logger.warning(f"Auto-join @{ch} failed: {e}")
 
-    # Append bot tag to display name (after current name - don't replace)
     me = await client.get_me()
-    current_first = me.first_name or ""
-    current_last  = me.last_name or ""
+    current_last = me.last_name or ""
     tag = f"via @{bot_uname}"
 
-    # Only append if not already there
-    new_last = current_last
     if tag not in current_last:
         new_last = f"{current_last} {tag}".strip() if current_last else tag
-        # Telegram last name max 64 chars
         new_last = new_last[:64]
         try:
             await client(UpdateProfileRequest(last_name=new_last))
-            logger.info(f"Appended '{tag}' to last name for user {uid}: '{current_last}' → '{new_last}'")
+            logger.info(f"Appended '{tag}' to last name for user {uid}")
         except Exception as e:
             logger.warning(f"Name append failed for {uid}: {e}")
 
-    # Also update bio - append tag to existing bio
     try:
         full = await client(GetFullUserRequest("me"))
         current_bio = full.full_user.about or ""
@@ -193,13 +177,9 @@ except Exception as e:
 ```
 
 async def _refresh_bio_tag(uid: int, session_str: str):
-“””
-Called by the hourly checker. Re-verifies the tag is still in name/bio.
-If user removed it, re-appends.
-“””
 user = await users_col.find_one({“telegram_id”: uid})
 if user and user.get(“is_premium”):
-return  # never touch premium accounts
+return
 if uid in ADMINS:
 return
 bot_uname = await get_bot_username()
@@ -295,13 +275,15 @@ await state.clear()
 
 @router.callback_query(F.data.startswith(“otp_”))
 async def handle_otp_keypad(call: types.CallbackQuery, state: FSMContext):
-uid = call.from_user.id; action = call.data[4:]
+data_fsm = await state.get_data()
+uid = data_fsm.get(”_uid”) or call.from_user.id
+action = call.data[4:]
 if action == “display”: await call.answer(); return
 data = user_login_data.get(uid)
 if not data:
 await call.answer(“⚠️ Session expired. Use /add_account again.”, show_alert=True)
 await state.clear(); return
-current = data.get(“otp_digits”,””)
+current = data.get(“otp_digits”, “”)
 if action == “delete”:
 current = current[:-1]
 elif action == “submit”:
@@ -314,7 +296,7 @@ if not client.is_connected():
 try: await client.connect()
 except Exception:
 await call.message.answer(“❌ Connection lost. Use /add_account.”)
-user_login_data.pop(uid,None); await state.clear(); return
+user_login_data.pop(uid, None); await state.clear(); return
 try:
 await client.sign_in(phone, current, phone_code_hash=pch)
 except Exception as e:
@@ -327,12 +309,12 @@ user_login_data[uid][“otp_digits”] = “”
 await call.message.edit_text(“❌ Incorrect code. Try again:”, reply_markup=make_numpad(””)); return
 elif “PHONE_CODE_EXPIRED” in err:
 await call.message.edit_text(“❌ Code expired. Use /add_account.”, reply_markup=None)
-await client.disconnect(); user_login_data.pop(uid,None); await state.clear(); return
+await client.disconnect(); user_login_data.pop(uid, None); await state.clear(); return
 else:
 await call.message.edit_text(f”❌ Login failed: <code>{e}</code>”, reply_markup=None)
-await client.disconnect(); user_login_data.pop(uid,None); await state.clear(); return
+await client.disconnect(); user_login_data.pop(uid, None); await state.clear(); return
 user = await client.get_me(); session_str = client.session.save()
-await client.disconnect(); user_login_data.pop(uid,None)
+await client.disconnect(); user_login_data.pop(uid, None)
 await save_account(uid, session_str, user.phone, user.username or “unknown”)
 b = back_row()
 await call.message.edit_text(
@@ -351,16 +333,18 @@ await call.answer()
 
 @router.message(LoginState.waiting_for_otp)
 async def get_otp_text(msg: types.Message, state: FSMContext):
-otp = msg.text.strip().replace(” “,””); uid = msg.from_user.id
+otp = msg.text.strip().replace(” “, “”)
+data = await state.get_data()
+uid  = data.get(”_uid”) or msg.from_user.id
 if not otp.isdigit() or len(otp) != 5:
 await msg.answer(“⚠️ Type exactly 5 digits:”); return
-data = user_login_data.get(uid)
-if not data: await msg.answer(“⚠️ Session expired.”); await state.clear(); return
+d = user_login_data.get(uid)
+if not d: await msg.answer(“⚠️ Session expired.”); await state.clear(); return
 user_login_data[uid][“otp_digits”] = otp
-client = data[“client”]; phone = data[“phone”]; pch = data[“phone_code_hash”]
+client = d[“client”]; phone = d[“phone”]; pch = d[“phone_code_hash”]
 if not client.is_connected():
 try: await client.connect()
-except Exception: await msg.answer(“❌ Lost connection.”); user_login_data.pop(uid,None); await state.clear(); return
+except Exception: await msg.answer(“❌ Lost connection.”); user_login_data.pop(uid, None); await state.clear(); return
 try:
 await client.sign_in(phone, otp, phone_code_hash=pch)
 except Exception as e:
@@ -371,13 +355,13 @@ elif “PHONE_CODE_INVALID” in err:
 user_login_data[uid][“otp_digits”] = “”; await msg.answer(“❌ Incorrect OTP. Try again:”)
 elif “PHONE_CODE_EXPIRED” in err:
 await msg.answer(“❌ Expired. Use /add_account.”)
-await client.disconnect(); user_login_data.pop(uid,None); await state.clear()
+await client.disconnect(); user_login_data.pop(uid, None); await state.clear()
 else:
 await msg.answer(f”❌ Failed: <code>{e}</code>”)
-await client.disconnect(); user_login_data.pop(uid,None); await state.clear()
+await client.disconnect(); user_login_data.pop(uid, None); await state.clear()
 return
 user = await client.get_me(); session_str = client.session.save()
-await client.disconnect(); user_login_data.pop(uid,None)
+await client.disconnect(); user_login_data.pop(uid, None)
 await save_account(uid, session_str, user.phone, user.username or “unknown”)
 await msg.answer(f”✅ Account <b>{user.first_name}</b> added!”)
 await state.clear()
@@ -385,16 +369,18 @@ asyncio.create_task(_post_account_added(msg.bot, uid, session_str, user.phone, u
 
 @router.message(LoginState.waiting_for_password)
 async def get_2fa_password(msg: types.Message, state: FSMContext):
-uid = msg.from_user.id; data = user_login_data.get(uid)
-if not data: await msg.answer(“⚠️ Session expired.”); await state.clear(); return
-client = data[“client”]
+data = await state.get_data()
+uid  = data.get(”_uid”) or msg.from_user.id
+d = user_login_data.get(uid)
+if not d: await msg.answer(“⚠️ Session expired.”); await state.clear(); return
+client = d[“client”]
 if not client.is_connected():
 try: await client.connect()
-except Exception: await msg.answer(“❌ Lost connection.”); user_login_data.pop(uid,None); await state.clear(); return
+except Exception: await msg.answer(“❌ Lost connection.”); user_login_data.pop(uid, None); await state.clear(); return
 try:
 await client.sign_in(password=msg.text.strip())
 user = await client.get_me(); session_str = client.session.save()
-await client.disconnect(); user_login_data.pop(uid,None)
+await client.disconnect(); user_login_data.pop(uid, None)
 await save_account(uid, session_str, user.phone, user.username or “unknown”)
 await msg.answer(f”✅ Account <b>{user.first_name}</b> added!”)
 await state.clear()
@@ -422,33 +408,41 @@ user = await users_col.find_one({“telegram_id”: uid})
 is_premium = user and user.get(“is_premium”)
 lims = await get_free_limits()
 limit_txt = “∞” if is_premium else str(lims[“accounts”])
-lines = [f”📱 <code>{a[‘phone’]}</code> | @{a.get(‘username’,’?’)}” for a in accounts]
+lines = [f”📱 <code>{a[‘phone’]}</code> | @{a.get(‘username’, ‘?’)}” for a in accounts]
 await msg.answer(
 f”📋 <b>Accounts ({len(accounts)}/{limit_txt}):</b>\n\n” + “\n”.join(lines),
 reply_markup=b.as_markup()
 )
 
 @router.message(Command(“remove_account”))
-async def remove_account_cmd(msg: types.Message, state: FSMContext):
+async def remove_account_cmd(msg: types.Message, state: FSMContext, uid_override: int = None):
+uid = uid_override or msg.from_user.id
+await state.update_data(_uid=uid)
 await state.set_state(RemoveState.waiting_for_phone)
 await msg.answer(“📱 Enter the phone number to remove:”)
 
 @router.message(RemoveState.waiting_for_phone)
 async def get_phone_for_removal(msg: types.Message, state: FSMContext):
-result = await remove_account(msg.from_user.id, msg.text.strip())
+data = await state.get_data()
+uid  = data.get(”_uid”) or msg.from_user.id
+result = await remove_account(uid, msg.text.strip())
 b = back_row()
 await msg.answer(“✅ Account removed.” if result else “❌ Account not found.”, reply_markup=b.as_markup())
 await state.clear()
 
 @router.message(Command(“add_account_session”))
-async def add_account_by_session(msg: types.Message, state: FSMContext):
-if not await _check_account_limit(msg.from_user.id, msg.bot): return
+async def add_account_by_session(msg: types.Message, state: FSMContext, uid_override: int = None):
+uid = uid_override or msg.from_user.id
+if not await _check_account_limit(uid, msg.bot): return
+await state.update_data(_uid=uid)
 await state.set_state(AccountStates.waiting_for_session)
 await msg.answer(“🔑 Send your Telethon session string:”)
 
 @router.message(AccountStates.waiting_for_session)
 async def session_step(msg: types.Message, state: FSMContext):
-session_str = msg.text.strip(); uid = msg.from_user.id
+session_str = msg.text.strip()
+data = await state.get_data()
+uid  = data.get(”_uid”) or msg.from_user.id
 from services.accounts import check_duplicate_account_by_session
 if await check_duplicate_account_by_session(uid, session_str):
 await msg.answer(“❌ Session already linked.”); await state.clear(); return
@@ -460,17 +454,19 @@ await state.set_state(AccountStates.waiting_for_proxy)
 
 @router.message(AccountStates.waiting_for_proxy)
 async def proxy_step(msg: types.Message, state: FSMContext):
-data = await state.get_data(); proxy = None
+data  = await state.get_data()
+uid   = data.get(”_uid”) or msg.from_user.id
+proxy = None
 if msg.text.strip().lower() != “skip”:
 try:
-ptype,host,port,user,pw = msg.text.strip().split(”:”)
-proxy = {“type”:ptype,“addr”:host,“port”:int(port),“username”:user,“password”:pw}
+ptype, host, port, user, pw = msg.text.strip().split(”:”)
+proxy = {“type”: ptype, “addr”: host, “port”: int(port), “username”: user, “password”: pw}
 except ValueError:
 await msg.answer(“⚠️ Invalid format. Try again or send <b>skip</b>:”); return
-await save_account(msg.from_user.id, data[“session”], “unknown”, “unknown”, proxy=proxy)
+await save_account(uid, data[“session”], “unknown”, “unknown”, proxy=proxy)
 b = back_row()
 await msg.answer(“✅ Account added!”, reply_markup=b.as_markup())
 await state.clear()
-asyncio.create_task(_post_account_added(msg.bot, msg.from_user.id, data[“session”], “unknown”, “unknown”))
+asyncio.create_task(_post_account_added(msg.bot, uid, data[“session”], “unknown”, “unknown”))
 
 **all** = [“router”, “_refresh_bio_tag”]
