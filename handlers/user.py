@@ -31,7 +31,7 @@ def force_join_keyboard(not_joined):
 b = InlineKeyboardBuilder()
 for ch in not_joined:
 b.row(InlineKeyboardButton(text=f”➕ Join @{ch}”, url=f”https://t.me/{ch}”))
-b.row(InlineKeyboardButton(text=“✅ I Joined — Check Again”, callback_data=“check_joined”))
+b.row(InlineKeyboardButton(text=“✅ I Joined - Check Again”, callback_data=“check_joined”))
 return b.as_markup()
 
 # ── Main menu keyboard ────────────────────────────────────────────────────────
@@ -126,7 +126,7 @@ media_doc  = await welcome_media_col.find_one({“type”: “start”})
 
 ```
 default_caption = (
-    f"{'💎 <b>Premium Member</b> — Welcome back!\n\n' if is_premium else ''}"
+    f"{'💎 <b>Premium Member</b> - Welcome back!\n\n' if is_premium else ''}"
     "👋 <b>Welcome to TG Hyper Promo Bot!</b>\n\n"
     "Automate Telegram promotions with multiple accounts.\n\n"
     "Choose an option below:"
@@ -154,7 +154,7 @@ await msg.answer(default_caption, reply_markup=kb)
 ```
 
 async def _send_home(msg, uid):
-“”“Send main menu — uses home media if set, else plain text.”””
+“”“Send main menu - uses home media if set, else plain text.”””
 user       = await users_col.find_one({“telegram_id”: uid})
 is_admin   = uid in ADMINS or (user and user.get(“is_admin”))
 is_premium = bool(user and user.get(“is_premium”))
@@ -285,7 +285,7 @@ txt = “📋 <b>Recent Logs (last 20)</b>\n\n”
 for l in logs:
 ts   = l[“timestamp”].strftime(”%m-%d %H:%M”) if “timestamp” in l else “?”
 icon = “✅” if l.get(“status”)==“success” else “❌”
-txt += f”{icon} <code>{l.get(‘group’,’?’)}</code> — {ts}\n”
+txt += f”{icon} <code>{l.get(‘group’,’?’)}</code> - {ts}\n”
 try: await call.message.edit_text(txt, reply_markup=b.as_markup())
 except Exception: await call.message.answer(txt, reply_markup=b.as_markup())
 
@@ -380,7 +380,7 @@ for p in plans:
     camp_lbl = "∞" if p.get("campaigns", 0) == 0 else str(p["campaigns"])
     plans_txt += (
         f"\n💎 <b>{p['name']}</b>\n"
-        f"   ⭐ {p['stars']} Stars — {p['days']} days\n"
+        f"   ⭐ {p['stars']} Stars - {p['days']} days\n"
         f"   📱 {acc_lbl} accounts | 📣 {camp_lbl} campaigns\n"
     )
 
@@ -398,7 +398,7 @@ txt = (
 b = InlineKeyboardBuilder()
 for p in plans:
     b.row(InlineKeyboardButton(
-        text=f"⭐ {p['name']} — {p['stars']} Stars ({p['days']}d)",
+        text=f"⭐ {p['name']} - {p['stars']} Stars ({p['days']}d)",
         callback_data=f"pay_plan_{p['id']}"
     ))
 b.row(
@@ -426,14 +426,14 @@ stars = int(plan[“stars”])
 # Store plan_id in payload so successful_payment knows which plan was bought
 await call.message.answer_invoice(
 title=f”💎 {plan[‘name’]}”,
-description=f”{plan[‘days’]} days premium — {plan.get(‘accounts’,0) or ‘∞’} accounts, {plan.get(‘campaigns’,0) or ‘∞’} campaigns.”,
+description=f”{plan[‘days’]} days premium - {plan.get(‘accounts’,0) or ‘∞’} accounts, {plan.get(‘campaigns’,0) or ‘∞’} campaigns.”,
 payload=f”premium_plan_{plan_id}”,
 provider_token=””,  # Empty string required for Telegram Stars (XTR)
 currency=“XTR”,
 prices=[types.LabeledPrice(label=plan[“name”], amount=stars)],
 )
 
-# pay_stars_ now handled by pay_plan_ — kept for backward compat
+# pay_stars_ now handled by pay_plan_ - kept for backward compat
 
 @router.message(F.successful_payment)
 async def successful_payment(msg: types.Message):
@@ -527,15 +527,15 @@ async def cb_menu_help(call: types.CallbackQuery):
 await call.answer()
 txt = (
 “❓ <b>Help Guide</b>\n\n”
-“📱 <b>Accounts</b> — Add Telegram accounts via OTP or session string\n”
-“📣 <b>Campaigns</b> — Create promo campaigns (custom message or forward from post link)\n”
-“🎨 <b>Coloured Buttons</b> — Add clickable URL buttons (blue/green/red/orange) to campaigns\n”
-“🔍 <b>Scraper</b> — Find public groups by keyword, auto-join groups\n”
-“🤖 <b>AI Tools</b> — Generate, translate, or score promo messages\n”
-“📤 <b>Import/Export</b> — Backup or restore your campaigns\n”
-“💾 <b>Backup</b> — Download your session files\n”
-“💎 <b>Premium</b> — Unlimited slots, pay with Stars/Crypto/UPI\n\n”
-“📌 <b>Free limits</b> set by admin — upgrade Premium for unlimited”
+“📱 <b>Accounts</b> - Add Telegram accounts via OTP or session string\n”
+“📣 <b>Campaigns</b> - Create promo campaigns (custom message or forward from post link)\n”
+“🎨 <b>Coloured Buttons</b> - Add clickable URL buttons (blue/green/red/orange) to campaigns\n”
+“🔍 <b>Scraper</b> - Find public groups by keyword, auto-join groups\n”
+“🤖 <b>AI Tools</b> - Generate, translate, or score promo messages\n”
+“📤 <b>Import/Export</b> - Backup or restore your campaigns\n”
+“💾 <b>Backup</b> - Download your session files\n”
+“💎 <b>Premium</b> - Unlimited slots, pay with Stars/Crypto/UPI\n\n”
+“📌 <b>Free limits</b> set by admin - upgrade Premium for unlimited”
 )
 b = InlineKeyboardBuilder()
 b.row(InlineKeyboardButton(text=“🏠 Main Menu”, callback_data=“menu_main”))
