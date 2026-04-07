@@ -51,7 +51,7 @@ return
 ```
 text = "🔎 <b>Found Groups:</b>\n\n"
 for i, g in enumerate(groups, 1):
-    text += f"{i}. <b>{g['name']}</b> - @{g['username']} - 👥 {g['members']}\n"
+    text += f"{i}. <b>{g['name']}</b> — @{g['username']} — 👥 {g['members']}\n"
 text += "\nReply with group numbers (comma-separated) to save, e.g. <code>1, 3, 4</code>"
 
 await state.update_data(groups=groups)
@@ -64,8 +64,9 @@ async def select_groups(msg: types.Message, state: FSMContext):
 data   = await state.get_data()
 groups = data.get(“groups”, [])
 try:
-nums      = [int(n.strip()) for n in msg.text.split(”,”)]
-selected  = [groups[n - 1][“username”] for n in nums]
+nums     = [int(n.strip()) for n in msg.text.split(”,”)]
+selected = [groups[n - 1][“username”] for n in nums]
+# Format as @username links
 formatted = “, “.join(f”@{u}” for u in selected)
 await msg.answer(
 f”✅ <b>Selected Groups:</b>\n\n{formatted}\n\n”
@@ -93,36 +94,36 @@ if not groups:
 return await msg.answer(“📭 No public groups found for your account.”)
 
 ```
-# Build all formatted group tags
-all_formatted = [g if g.startswith("@") else f"@{g}" for g in groups[:100]]
+# Format as @username mentions (max 50)
+formatted = []
+for g in groups[:50]:
+    if not g.startswith("@"):
+        formatted.append(f"@{g}")
+    else:
+        formatted.append(g)
 
-# Send in one message if short enough, otherwise split only on Telegram's 4096 char limit
-full_text = ", ".join(all_formatted)
-header = f"👥 <b>Joined Public Groups ({len(all_formatted)}):</b>\n\n"
-combined = header + full_text
+# Send in chunks to avoid message length limit
+chunk = []
+chunks = []
+for f in formatted:
+    chunk.append(f)
+    if len(chunk) == 10:
+        chunks.append(chunk)
+        chunk = []
+if chunk:
+    chunks.append(chunk)
 
-# Telegram max message length is 4096 chars
-if len(combined) <= 4000:
-    await msg.answer(combined)
-else:
-    # Only split if absolutely necessary (very large list)
-    await msg.answer(header)
-    chunk_text = ""
-    for tag in all_formatted:
-        if len(chunk_text) + len(tag) + 2 > 3800:
-            await msg.answer(chunk_text.rstrip(", "))
-            chunk_text = tag + ", "
-        else:
-            chunk_text += tag + ", "
-    if chunk_text:
-        await msg.answer(chunk_text.rstrip(", "))
+for i, ch in enumerate(chunks):
+    header = f"👥 <b>Joined Public Groups (Part {i+1}):</b>\n\n" if i == 0 else ""
+    await msg.answer(header + ", ".join(ch))
 
+# Offer select-all button
 builder = InlineKeyboardBuilder()
 builder.row(InlineKeyboardButton(
     text="✅ Select All for Campaign",
     callback_data="scraper_select_all"
 ))
-await msg.answer("📋 Copy the @usernames above and paste them when creating a campaign:", reply_markup=builder.as_markup())
+await msg.answer("Use these @usernames in a campaign:", reply_markup=builder.as_markup())
 ```
 
 @router.callback_query(F.data == “scraper_select_all”)
@@ -150,7 +151,8 @@ raw     = msg.text.replace(”\n”, “,”)
 groups  = [g.strip() for g in raw.split(”,”) if g.strip()]
 if not groups:
 await msg.answer(“⚠️ No valid groups provided.”)
-await state.clear(); return
+await state.clear()
+return
 
 ```
 await msg.answer(f"⏳ Attempting to join {len(groups)} groups (45s delay between each)...")
@@ -159,7 +161,8 @@ try:
 except Exception as e:
     logger.error(f"join_groups error: {e}")
     await msg.answer(f"⚠️ Error: {e}")
-    await state.clear(); return
+    await state.clear()
+    return
 
 joined = [r for r in results if not r.startswith("Failed") and not r.startswith("FloodWait")]
 failed = [r for r in results if r.startswith("Failed") or r.startswith("FloodWait")]
@@ -183,9 +186,9 @@ for chat in search_result.chats:
 username = getattr(chat, “username”, None)
 if username:
 results.append({
-“name”:    getattr(chat, “title”, username),
+“name”:     getattr(chat, “title”, username),
 “username”: username,
-“members”: getattr(chat, “participants_count”, 0),
+“members”:  getattr(chat, “participants_count”, 0),
 })
 finally:
 await client.disconnect()
