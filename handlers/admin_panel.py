@@ -10,7 +10,7 @@ from database import (
     users_col, campaigns_col, accounts_col, logs_col,
     get_setting, set_setting,
     add_force_join_channel, remove_force_join_channel, get_force_join_channels,
-    welcome_media_col,
+    welcome_media_col, get_premium_limits, get_payment_maintenance,
 )
 from config import ADMINS
 
@@ -32,34 +32,38 @@ def _back(cb="adm_back", label="🔙 Admin Panel"):
 def admin_panel_keyboard() -> InlineKeyboardMarkup:
     b = InlineKeyboardBuilder()
     b.row(
-        InlineKeyboardButton(text="📊 Statistics",       callback_data="adm_stats"),
-        InlineKeyboardButton(text="👥 Users",             callback_data="adm_users"),
+        InlineKeyboardButton(text="📊 Statistics",        callback_data="adm_stats"),
+        InlineKeyboardButton(text="👥 Users",              callback_data="adm_users"),
     )
     b.row(
-        InlineKeyboardButton(text="💎 Premium Mgmt",     callback_data="adm_premium"),
-        InlineKeyboardButton(text="🔒 Force Join",        callback_data="adm_forcejoin"),
+        InlineKeyboardButton(text="💎 Premium Mgmt",      callback_data="adm_premium"),
+        InlineKeyboardButton(text="🔒 Force Join",         callback_data="adm_forcejoin"),
     )
     b.row(
-        InlineKeyboardButton(text="📢 Broadcast",         callback_data="adm_broadcast"),
-        InlineKeyboardButton(text="🤖 Auto-Join Config",  callback_data="adm_autojoin"),
+        InlineKeyboardButton(text="📢 Broadcast",          callback_data="adm_broadcast"),
+        InlineKeyboardButton(text="🤖 Auto-Join Config",   callback_data="adm_autojoin"),
     )
     b.row(
-        InlineKeyboardButton(text="🖼️ Welcome Media",    callback_data="adm_welcome_media"),
-        InlineKeyboardButton(text="💰 Payment Config",    callback_data="adm_payment"),
+        InlineKeyboardButton(text="🖼️ Start Page Media",  callback_data="adm_welcome_media"),
+        InlineKeyboardButton(text="🏠 Main Page Media",    callback_data="adm_home_media"),
     )
     b.row(
-        InlineKeyboardButton(text="📏 User Limits",       callback_data="adm_limits"),
-        InlineKeyboardButton(text="⚙️ Bot Settings",      callback_data="adm_settings"),
+        InlineKeyboardButton(text="💰 Payment Config",     callback_data="adm_payment"),
+        InlineKeyboardButton(text="🚧 Maintenance Mode",   callback_data="adm_maintenance"),
     )
     b.row(
-        InlineKeyboardButton(text="📋 System Logs",       callback_data="adm_syslogs"),
-        InlineKeyboardButton(text="🧹 Clean Old Logs",    callback_data="adm_cleanlogs"),
+        InlineKeyboardButton(text="📏 User Limits",        callback_data="adm_limits"),
+        InlineKeyboardButton(text="⚙️ Bot Settings",       callback_data="adm_settings"),
     )
     b.row(
-        InlineKeyboardButton(text="📣 All Campaigns",     callback_data="adm_all_campaigns"),
-        InlineKeyboardButton(text="🔐 All Accounts",      callback_data="adm_all_accounts"),
+        InlineKeyboardButton(text="📋 System Logs",        callback_data="adm_syslogs"),
+        InlineKeyboardButton(text="🧹 Clean Old Logs",     callback_data="adm_cleanlogs"),
     )
-    b.row(InlineKeyboardButton(text="🏠 Main Menu",       callback_data="menu_main"))
+    b.row(
+        InlineKeyboardButton(text="📣 All Campaigns",      callback_data="adm_all_campaigns"),
+        InlineKeyboardButton(text="🔐 All Accounts",       callback_data="adm_all_accounts"),
+    )
+    b.row(InlineKeyboardButton(text="🏠 Main Menu",        callback_data="menu_main"))
     return b.as_markup()
 
 
@@ -76,6 +80,7 @@ class AdminStates(StatesGroup):
     setting_val         = State()
     add_auto_join       = State()
     welcome_media       = State()
+    welcome_media_home  = State()
     pay_val             = State()
     find_user           = State()
 
@@ -444,52 +449,232 @@ async def cb_aj_clear(call: types.CallbackQuery):
     await cb_autojoin(call)
 
 
-# ── Welcome Media ─────────────────────────────────────────────────────────────
+# ── Welcome Media (Start page) ────────────────────────────────────────────────
+
+def _media_type_label(doc):
+    if not doc: return "None"
+    cap = (doc.get("caption") or "")[:50]
+    return f"Type: <b>{doc['media_type']}</b>" + (f" — <i>{cap}</i>" if cap else "")
 
 @router.callback_query(F.data == "adm_welcome_media")
 async def cb_welcome_media(call: types.CallbackQuery):
     if not is_admin(call.from_user.id): return
     await call.answer()
-    doc = await welcome_media_col.find_one({"type":"start"})
-    cur = f"Type: <b>{doc['media_type']}</b> — Caption: {(doc.get('caption') or '')[:60]}" if doc else "None"
+    doc = await welcome_media_col.find_one({"type": "start"})
+    cur = _media_type_label(doc)
     b = InlineKeyboardBuilder()
     b.row(
-        InlineKeyboardButton(text="📤 Set via Post Forward", callback_data="adm_wm_set"),
-        InlineKeyboardButton(text="🗑 Remove",              callback_data="adm_wm_clear"),
+        InlineKeyboardButton(text="📤 Set Media", callback_data="adm_wm_set"),
+        InlineKeyboardButton(text="✏️ Set Caption Only", callback_data="adm_wm_caption"),
     )
+    b.row(InlineKeyboardButton(text="🗑 Remove", callback_data="adm_wm_clear"))
     b.row(InlineKeyboardButton(text="🔙 Admin Panel", callback_data="adm_back"),
           InlineKeyboardButton(text="🏠 Main Menu",   callback_data="menu_main"))
-    txt = f"🖼️ <b>Welcome Media</b>\n\nCurrent: {cur}"
+    txt = (
+        "🖼️ <b>Start Page Media</b>\n"
+        "<i>Shown when user sends /start</i>\n\n"
+        f"Current: {cur}"
+    )
     try: await call.message.edit_text(txt, reply_markup=b.as_markup())
     except Exception: await call.message.answer(txt, reply_markup=b.as_markup())
 
 @router.callback_query(F.data == "adm_wm_set")
 async def cb_wm_set(call: types.CallbackQuery, state: FSMContext):
     if not is_admin(call.from_user.id): return
-    await call.answer(); await state.set_state(AdminStates.welcome_media)
+    await call.answer()
+    await state.update_data(wm_target="start")
+    await state.set_state(AdminStates.welcome_media)
     await call.message.answer(
-        "📤 Forward a message containing the media you want, OR send a public post link.\n"
-        "Supported: photo, video, sticker, text."
+        "📤 <b>Set Start Page Media</b>\n\n"
+        "Send a photo, video, or sticker.\n"
+        "The caption of your message will be used as the start page text.\n\n"
+        "<i>Tip: Send media with a caption for best results.</i>"
+    )
+
+@router.callback_query(F.data == "adm_wm_caption")
+async def cb_wm_caption_only(call: types.CallbackQuery, state: FSMContext):
+    if not is_admin(call.from_user.id): return
+    await call.answer()
+    await state.update_data(wm_target="start_caption_only")
+    await state.set_state(AdminStates.welcome_media)
+    await call.message.answer(
+        "✏️ <b>Set Start Page Caption</b>\n\n"
+        "Send the text you want to show on the /start page.\n"
+        "<i>(This only updates the caption/text, not the media.)</i>"
     )
 
 @router.message(AdminStates.welcome_media)
 async def step_wm(msg: types.Message, state: FSMContext):
-    doc = {"type":"start","caption": msg.caption or msg.text or ""}
-    if msg.photo:   doc.update({"media_type":"photo",   "file_id":msg.photo[-1].file_id})
-    elif msg.video: doc.update({"media_type":"video",   "file_id":msg.video.file_id})
-    elif msg.sticker: doc.update({"media_type":"sticker","file_id":msg.sticker.file_id})
-    elif msg.text:  doc.update({"media_type":"text",    "file_id":None})
+    data = await state.get_data()
+    target = data.get("wm_target", "start")
+
+    if target == "start_caption_only":
+        if not msg.text:
+            await msg.answer("⚠️ Please send a text message for the caption."); return
+        existing = await welcome_media_col.find_one({"type": "start"}) or {}
+        existing["caption"] = msg.text
+        existing["type"] = "start"
+        if "media_type" not in existing:
+            existing["media_type"] = "text"
+            existing["file_id"] = None
+        await welcome_media_col.replace_one({"type": "start"}, existing, upsert=True)
+        await msg.answer("✅ Start page caption updated!", reply_markup=_back())
+        await state.clear(); return
+
+    # Set media
+    doc = {"type": "start", "caption": msg.caption or ""}
+    if msg.photo:
+        doc.update({"media_type": "photo",   "file_id": msg.photo[-1].file_id})
+    elif msg.video:
+        doc.update({"media_type": "video",   "file_id": msg.video.file_id})
+    elif msg.sticker:
+        doc.update({"media_type": "sticker", "file_id": msg.sticker.file_id})
+    elif msg.text:
+        doc.update({"media_type": "text",    "file_id": None, "caption": msg.text})
+    elif msg.document:
+        doc.update({"media_type": "document","file_id": msg.document.file_id})
     else:
-        await msg.answer("⚠️ Unsupported. Send photo/video/sticker/text."); await state.clear(); return
-    await welcome_media_col.replace_one({"type":"start"}, doc, upsert=True)
-    await msg.answer(f"✅ Welcome media set! Type: <b>{doc['media_type']}</b>", reply_markup=_back())
+        await msg.answer("⚠️ Unsupported media type. Send photo, video, sticker, or text.")
+        await state.clear(); return
+
+    await welcome_media_col.replace_one({"type": "start"}, doc, upsert=True)
+    await msg.answer(
+        f"✅ Start page media set!\nType: <b>{doc['media_type']}</b>"
+        + (f"\nCaption: {doc['caption'][:80]}" if doc['caption'] else ""),
+        reply_markup=_back()
+    )
     await state.clear()
 
 @router.callback_query(F.data == "adm_wm_clear")
 async def cb_wm_clear(call: types.CallbackQuery):
     if not is_admin(call.from_user.id): return
-    await welcome_media_col.delete_one({"type":"start"})
-    await call.answer("✅ Removed."); await cb_welcome_media(call)
+    await welcome_media_col.delete_one({"type": "start"})
+    await call.answer("✅ Start page media removed.")
+    await cb_welcome_media(call)
+
+
+# ── Home / Main Page Media ─────────────────────────────────────────────────────
+
+@router.callback_query(F.data == "adm_home_media")
+async def cb_home_media(call: types.CallbackQuery):
+    if not is_admin(call.from_user.id): return
+    await call.answer()
+    doc = await welcome_media_col.find_one({"type": "home"})
+    cur = _media_type_label(doc)
+    b = InlineKeyboardBuilder()
+    b.row(
+        InlineKeyboardButton(text="📤 Set Media", callback_data="adm_hm_set"),
+        InlineKeyboardButton(text="✏️ Set Caption Only", callback_data="adm_hm_caption"),
+    )
+    b.row(InlineKeyboardButton(text="🗑 Remove", callback_data="adm_hm_clear"))
+    b.row(InlineKeyboardButton(text="🔙 Admin Panel", callback_data="adm_back"),
+          InlineKeyboardButton(text="🏠 Main Menu",   callback_data="menu_main"))
+    txt = (
+        "🏠 <b>Main Page Media</b>\n"
+        "<i>Shown on the Main Menu (🏠 button)</i>\n\n"
+        f"Current: {cur}"
+    )
+    try: await call.message.edit_text(txt, reply_markup=b.as_markup())
+    except Exception: await call.message.answer(txt, reply_markup=b.as_markup())
+
+@router.callback_query(F.data == "adm_hm_set")
+async def cb_hm_set(call: types.CallbackQuery, state: FSMContext):
+    if not is_admin(call.from_user.id): return
+    await call.answer()
+    await state.update_data(wm_target="home")
+    await state.set_state(AdminStates.welcome_media_home)
+    await call.message.answer(
+        "📤 <b>Set Main Page Media</b>\n\n"
+        "Send a photo, video, or sticker.\n"
+        "The caption of your message will be used as the main menu text.\n\n"
+        "<i>Tip: Send media with a caption for best results.</i>"
+    )
+
+@router.callback_query(F.data == "adm_hm_caption")
+async def cb_hm_caption_only(call: types.CallbackQuery, state: FSMContext):
+    if not is_admin(call.from_user.id): return
+    await call.answer()
+    await state.update_data(wm_target="home_caption_only")
+    await state.set_state(AdminStates.welcome_media_home)
+    await call.message.answer(
+        "✏️ <b>Set Main Page Caption</b>\n\n"
+        "Send the text you want to show on the main menu page."
+    )
+
+@router.message(AdminStates.welcome_media_home)
+async def step_wm_home(msg: types.Message, state: FSMContext):
+    data = await state.get_data()
+    target = data.get("wm_target", "home")
+
+    if target == "home_caption_only":
+        if not msg.text:
+            await msg.answer("⚠️ Please send a text message for the caption."); return
+        existing = await welcome_media_col.find_one({"type": "home"}) or {}
+        existing["caption"] = msg.text
+        existing["type"] = "home"
+        if "media_type" not in existing:
+            existing["media_type"] = "text"
+            existing["file_id"] = None
+        await welcome_media_col.replace_one({"type": "home"}, existing, upsert=True)
+        await msg.answer("✅ Main page caption updated!", reply_markup=_back())
+        await state.clear(); return
+
+    doc = {"type": "home", "caption": msg.caption or ""}
+    if msg.photo:
+        doc.update({"media_type": "photo",   "file_id": msg.photo[-1].file_id})
+    elif msg.video:
+        doc.update({"media_type": "video",   "file_id": msg.video.file_id})
+    elif msg.sticker:
+        doc.update({"media_type": "sticker", "file_id": msg.sticker.file_id})
+    elif msg.text:
+        doc.update({"media_type": "text",    "file_id": None, "caption": msg.text})
+    elif msg.document:
+        doc.update({"media_type": "document","file_id": msg.document.file_id})
+    else:
+        await msg.answer("⚠️ Unsupported media type. Send photo, video, sticker, or text.")
+        await state.clear(); return
+
+    await welcome_media_col.replace_one({"type": "home"}, doc, upsert=True)
+    await msg.answer(
+        f"✅ Main page media set!\nType: <b>{doc['media_type']}</b>"
+        + (f"\nCaption: {doc['caption'][:80]}" if doc['caption'] else ""),
+        reply_markup=_back()
+    )
+    await state.clear()
+
+@router.callback_query(F.data == "adm_hm_clear")
+async def cb_hm_clear(call: types.CallbackQuery):
+    if not is_admin(call.from_user.id): return
+    await welcome_media_col.delete_one({"type": "home"})
+    await call.answer("✅ Main page media removed.")
+    await cb_home_media(call)
+
+
+# ── Payment Maintenance ────────────────────────────────────────────────────────
+
+@router.callback_query(F.data == "adm_maintenance")
+async def cb_maintenance(call: types.CallbackQuery):
+    if not is_admin(call.from_user.id): return
+    await call.answer()
+    is_maint = await get_payment_maintenance()
+    status_txt = "🔴 <b>ON</b> (users see maintenance notice)" if is_maint else "🟢 <b>OFF</b> (payments working normally)"
+    b = InlineKeyboardBuilder()
+    toggle_lbl = "🟢 Turn OFF Maintenance" if is_maint else "🔴 Turn ON Maintenance"
+    b.row(InlineKeyboardButton(text=toggle_lbl, callback_data="adm_maint_toggle"))
+    b.row(InlineKeyboardButton(text="🔙 Admin Panel", callback_data="adm_back"),
+          InlineKeyboardButton(text="🏠 Main Menu",   callback_data="menu_main"))
+    txt = f"🚧 <b>Payment Maintenance Mode</b>\n\nStatus: {status_txt}\n\nWhen ON, users tapping any payment button will see a maintenance notice instead."
+    try: await call.message.edit_text(txt, reply_markup=b.as_markup())
+    except Exception: await call.message.answer(txt, reply_markup=b.as_markup())
+
+@router.callback_query(F.data == "adm_maint_toggle")
+async def cb_maint_toggle(call: types.CallbackQuery):
+    if not is_admin(call.from_user.id): return
+    current = await get_payment_maintenance()
+    await set_setting("payment_maintenance", not current)
+    state_txt = "ENABLED 🔴" if not current else "DISABLED 🟢"
+    await call.answer(f"✅ Maintenance {state_txt}", show_alert=True)
+    await cb_maintenance(call)
 
 
 # ── Payment Config ────────────────────────────────────────────────────────────
@@ -559,27 +744,50 @@ async def cb_limits(call: types.CallbackQuery):
     if not is_admin(call.from_user.id): return
     await call.answer()
     from database import get_free_limits
-    lims = await get_free_limits()
+    free = await get_free_limits()
+    prem = await get_premium_limits()
+    prem_acc  = "∞ Unlimited" if prem["accounts"]  == 0 else str(prem["accounts"])
+    prem_camp = "∞ Unlimited" if prem["campaigns"] == 0 else str(prem["campaigns"])
     b = InlineKeyboardBuilder()
     b.row(
-        InlineKeyboardButton(text="📱 Account Limit",  callback_data="adm_lim_acc"),
-        InlineKeyboardButton(text="📣 Campaign Limit", callback_data="adm_lim_camp"),
+        InlineKeyboardButton(text="📱 Free Account Limit",    callback_data="adm_lim_free_acc"),
+        InlineKeyboardButton(text="📣 Free Campaign Limit",   callback_data="adm_lim_free_camp"),
+    )
+    b.row(
+        InlineKeyboardButton(text="💎 Prem Account Limit",    callback_data="adm_lim_prem_acc"),
+        InlineKeyboardButton(text="💎 Prem Campaign Limit",   callback_data="adm_lim_prem_camp"),
     )
     b.row(InlineKeyboardButton(text="🔙 Admin Panel", callback_data="adm_back"),
           InlineKeyboardButton(text="🏠 Main Menu",   callback_data="menu_main"))
-    txt = f"📏 <b>Free User Limits</b>\n\n📱 Max Accounts: <code>{lims['accounts']}</code>\n📣 Max Campaigns: <code>{lims['campaigns']}</code>"
+    txt = (
+        f"📏 <b>User Limits</b>\n\n"
+        f"<b>🆓 Free Users:</b>\n"
+        f"📱 Max Accounts: <code>{free['accounts']}</code>\n"
+        f"📣 Max Campaigns: <code>{free['campaigns']}</code>\n\n"
+        f"<b>💎 Premium Users:</b>\n"
+        f"📱 Max Accounts: <code>{prem_acc}</code>\n"
+        f"📣 Max Campaigns: <code>{prem_camp}</code>\n"
+        f"<i>(Set 0 for unlimited)</i>"
+    )
     try: await call.message.edit_text(txt, reply_markup=b.as_markup())
     except Exception: await call.message.answer(txt, reply_markup=b.as_markup())
+
+_LIMIT_KEY_MAP = {
+    "adm_lim_free_acc":  ("free_account_limit",    "🆓 Free account limit (number):"),
+    "adm_lim_free_camp": ("free_campaign_limit",   "🆓 Free campaign limit (number):"),
+    "adm_lim_prem_acc":  ("premium_account_limit", "💎 Premium account limit (0 = unlimited):"),
+    "adm_lim_prem_camp": ("premium_campaign_limit","💎 Premium campaign limit (0 = unlimited):"),
+}
 
 @router.callback_query(F.data.startswith("adm_lim_"))
 async def cb_set_limit(call: types.CallbackQuery, state: FSMContext):
     if not is_admin(call.from_user.id): return
     await call.answer()
-    key = "free_account_limit" if call.data=="adm_lim_acc" else "free_campaign_limit"
-    lbl = "account" if call.data=="adm_lim_acc" else "campaign"
+    cfg = _LIMIT_KEY_MAP.get(call.data)
+    if not cfg: return
     await state.set_state(AdminStates.set_limit_key)
-    await state.update_data(limit_key=key)
-    await call.message.answer(f"📏 New free {lbl} limit (number):")
+    await state.update_data(limit_key=cfg[0])
+    await call.message.answer(cfg[1])
 
 @router.message(AdminStates.set_limit_key)
 async def step_limit(msg: types.Message, state: FSMContext):
@@ -587,7 +795,8 @@ async def step_limit(msg: types.Message, state: FSMContext):
     except ValueError: await msg.answer("❌ Enter a number:"); return
     data = await state.get_data()
     await set_setting(data["limit_key"], val)
-    await msg.answer(f"✅ Limit updated to <code>{val}</code>", reply_markup=_back())
+    lbl = "∞ Unlimited" if val == 0 else str(val)
+    await msg.answer(f"✅ Limit updated to <code>{lbl}</code>", reply_markup=_back())
     await state.clear()
 
 
