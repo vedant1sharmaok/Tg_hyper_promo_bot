@@ -31,58 +31,58 @@ return b.as_markup()
 def admin_panel_keyboard() -> InlineKeyboardMarkup:
 b = InlineKeyboardBuilder()
 b.row(
-InlineKeyboardButton(text=“📊 Statistics”,        callback_data=“adm_stats”),
-InlineKeyboardButton(text=“👥 Users”,              callback_data=“adm_users”),
+InlineKeyboardButton(text=“📊 Statistics”,       callback_data=“adm_stats”),
+InlineKeyboardButton(text=“👥 Users”,             callback_data=“adm_users”),
 )
 b.row(
-InlineKeyboardButton(text=“💎 Premium Mgmt”,      callback_data=“adm_premium”),
-InlineKeyboardButton(text=“🔒 Force Join”,         callback_data=“adm_forcejoin”),
+InlineKeyboardButton(text=“💎 Premium Mgmt”,     callback_data=“adm_premium”),
+InlineKeyboardButton(text=“🔒 Force Join”,        callback_data=“adm_forcejoin”),
 )
 b.row(
-InlineKeyboardButton(text=“📢 Broadcast”,          callback_data=“adm_broadcast”),
-InlineKeyboardButton(text=“🤖 Auto-Join Config”,   callback_data=“adm_autojoin”),
+InlineKeyboardButton(text=“📢 Broadcast”,         callback_data=“adm_broadcast”),
+InlineKeyboardButton(text=“🤖 Auto-Join Config”,  callback_data=“adm_autojoin”),
 )
 b.row(
-InlineKeyboardButton(text=“🖼️ Start Page Media”,  callback_data=“adm_welcome_media”),
-InlineKeyboardButton(text=“🏠 Main Page Media”,    callback_data=“adm_home_media”),
+InlineKeyboardButton(text=“🖼️ Start Page Media”, callback_data=“adm_welcome_media”),
+InlineKeyboardButton(text=“🏠 Main Page Media”,   callback_data=“adm_home_media”),
 )
 b.row(
-InlineKeyboardButton(text=“💰 Payment Config”,     callback_data=“adm_payment”),
-InlineKeyboardButton(text=“🚧 Maintenance Mode”,   callback_data=“adm_maintenance”),
+InlineKeyboardButton(text=“💰 Payment Config”,    callback_data=“adm_payment”),
+InlineKeyboardButton(text=“🚧 Maintenance Mode”,  callback_data=“adm_maintenance”),
 )
 b.row(
-InlineKeyboardButton(text=“📏 User Limits”,        callback_data=“adm_limits”),
-InlineKeyboardButton(text=“⚙️ Bot Settings”,       callback_data=“adm_settings”),
+InlineKeyboardButton(text=“📏 User Limits”,       callback_data=“adm_limits”),
+InlineKeyboardButton(text=“⚙️ Bot Settings”,      callback_data=“adm_settings”),
 )
 b.row(
-InlineKeyboardButton(text=“📋 System Logs”,        callback_data=“adm_syslogs”),
-InlineKeyboardButton(text=“🧹 Clean Old Logs”,     callback_data=“adm_cleanlogs”),
+InlineKeyboardButton(text=“📋 System Logs”,       callback_data=“adm_syslogs”),
+InlineKeyboardButton(text=“🧹 Clean Old Logs”,    callback_data=“adm_cleanlogs”),
 )
 b.row(
-InlineKeyboardButton(text=“📣 All Campaigns”,      callback_data=“adm_all_campaigns”),
-InlineKeyboardButton(text=“🔐 All Accounts”,       callback_data=“adm_all_accounts”),
+InlineKeyboardButton(text=“📣 All Campaigns”,     callback_data=“adm_all_campaigns”),
+InlineKeyboardButton(text=“🔐 All Accounts”,      callback_data=“adm_all_accounts”),
 )
-b.row(InlineKeyboardButton(text=“🏠 Main Menu”,        callback_data=“menu_main”))
+b.row(InlineKeyboardButton(text=“🏠 Main Menu”,       callback_data=“menu_main”))
 return b.as_markup()
 
 class AdminStates(StatesGroup):
-broadcast           = State()
-give_premium_uid    = State()
-give_premium_days   = State()
-revoke_premium_uid  = State()
-adjust_days_uid     = State()
-adjust_days_val     = State()
-add_force_ch        = State()
-set_limit_key       = State()
-set_limit_val       = State()
-setting_val         = State()
-add_auto_join       = State()
-welcome_media       = State()
-welcome_media_home  = State()
-pay_val             = State()
-plan_add            = State()
-plan_edit           = State()
-find_user           = State()
+broadcast          = State()
+give_premium_uid   = State()
+give_premium_days  = State()
+revoke_premium_uid = State()
+adjust_days_uid    = State()
+adjust_days_val    = State()
+add_force_ch       = State()
+set_limit_key      = State()
+set_limit_val      = State()
+setting_val        = State()
+add_auto_join      = State()
+welcome_media      = State()
+welcome_media_home = State()
+pay_val            = State()
+plan_add           = State()
+plan_edit          = State()
+find_user          = State()
 
 # ── /panel ────────────────────────────────────────────────────────────────────
 
@@ -104,16 +104,17 @@ except Exception: await call.message.answer(“🛠️ <b>Admin Panel</b>”, re
 async def cb_stats(call: types.CallbackQuery):
 if not is_admin(call.from_user.id): return
 await call.answer()
-total_u   = await users_col.count_documents({})
-prem_u    = await users_col.count_documents({“is_premium”: True})
-total_c   = await campaigns_col.count_documents({})
-active_c  = await campaigns_col.count_documents({“status”:“active”})
-paused_c  = await campaigns_col.count_documents({“status”:“paused”})
-total_a   = await accounts_col.count_documents({})
-total_l   = await logs_col.count_documents({})
-success_l = await logs_col.count_documents({“status”:“success”})
-today     = datetime.datetime.utcnow().replace(hour=0,minute=0,second=0,microsecond=0)
-today_u   = await users_col.count_documents({”_id”:{”$gte”:**import**(‘bson’).ObjectId.from_datetime(today)}})
+total_u  = await users_col.count_documents({})
+prem_u   = await users_col.count_documents({“is_premium”: True})
+total_c  = await campaigns_col.count_documents({})
+active_c = await campaigns_col.count_documents({“status”: “active”})
+paused_c = await campaigns_col.count_documents({“status”: “paused”})
+total_a  = await accounts_col.count_documents({})
+total_l  = await logs_col.count_documents({})
+success_l = await logs_col.count_documents({“status”: “success”})
+today    = datetime.datetime.utcnow().replace(hour=0, minute=0, second=0, microsecond=0)
+from bson import ObjectId
+today_u  = await users_col.count_documents({”_id”: {”$gte”: ObjectId.from_datetime(today)}})
 
 ```
 txt = (
@@ -139,11 +140,11 @@ b.row(
 InlineKeyboardButton(text=“📋 Recent Users”,  callback_data=“adm_list_users”),
 InlineKeyboardButton(text=“🔍 Find User”,     callback_data=“adm_find_user”),
 )
+b.row(InlineKeyboardButton(text=“💎 Premium List”, callback_data=“adm_premium_list”))
 b.row(
-InlineKeyboardButton(text=“💎 Premium List”,  callback_data=“adm_premium_list”),
+InlineKeyboardButton(text=“🔙 Admin Panel”, callback_data=“adm_back”),
+InlineKeyboardButton(text=“🏠 Main Menu”,   callback_data=“menu_main”),
 )
-b.row(InlineKeyboardButton(text=“🔙 Admin Panel”, callback_data=“adm_back”),
-InlineKeyboardButton(text=“🏠 Main Menu”,   callback_data=“menu_main”))
 try: await call.message.edit_text(“👥 <b>User Management</b>”, reply_markup=b.as_markup())
 except Exception: await call.message.answer(“👥 <b>User Management</b>”, reply_markup=b.as_markup())
 
@@ -151,13 +152,13 @@ except Exception: await call.message.answer(“👥 <b>User Management</b>”, r
 async def cb_list_users(call: types.CallbackQuery):
 if not is_admin(call.from_user.id): return
 await call.answer()
-users = await users_col.find({}).sort(”_id”,-1).to_list(25)
+users = await users_col.find({}).sort(”_id”, -1).to_list(25)
 txt = “👥 <b>Recent 25 Users</b>\n\n”
 for u in users:
 badge = “💎” if u.get(“is_premium”) else “🆓”
 txt += f”{badge} <code>{u[‘telegram_id’]}</code> @{u.get(‘username’,’?’)} - {u.get(‘first_name’,’’)}\n”
-try: await call.message.edit_text(txt, reply_markup=_back(“adm_users”,“🔙 Users”))
-except Exception: await call.message.answer(txt, reply_markup=_back(“adm_users”,“🔙 Users”))
+try: await call.message.edit_text(txt, reply_markup=_back(“adm_users”, “🔙 Users”))
+except Exception: await call.message.answer(txt, reply_markup=_back(“adm_users”, “🔙 Users”))
 
 @router.callback_query(F.data == “adm_premium_list”)
 async def cb_premium_list(call: types.CallbackQuery):
@@ -165,14 +166,14 @@ if not is_admin(call.from_user.id): return
 await call.answer()
 users = await users_col.find({“is_premium”: True}).to_list(50)
 if not users:
-return await call.message.answer(“No premium users.”, reply_markup=_back(“adm_users”,“🔙 Users”))
+return await call.message.answer(“No premium users.”, reply_markup=_back(“adm_users”, “🔙 Users”))
 txt = “💎 <b>Premium Users</b>\n\n”
 for u in users:
 exp = u.get(“premium_expiry”)
 exp_txt = exp.strftime(”%Y-%m-%d”) if isinstance(exp, datetime.datetime) else “∞”
 txt += f”<code>{u[‘telegram_id’]}</code> @{u.get(‘username’,’?’)} - exp {exp_txt}\n”
-try: await call.message.edit_text(txt, reply_markup=_back(“adm_users”,“🔙 Users”))
-except Exception: await call.message.answer(txt, reply_markup=_back(“adm_users”,“🔙 Users”))
+try: await call.message.edit_text(txt, reply_markup=_back(“adm_users”, “🔙 Users”))
+except Exception: await call.message.answer(txt, reply_markup=_back(“adm_users”, “🔙 Users”))
 
 @router.callback_query(F.data == “adm_find_user”)
 async def cb_find_user(call: types.CallbackQuery, state: FSMContext):
@@ -206,21 +207,23 @@ f”Premium: {‘💎 Yes’ if is_prem else ‘🆓 No’}\n”
 f”Expiry: {exp_txt}\n”
 f”Accounts: {accs} | Campaigns: {camps}”
 )
-uid_str = str(user[‘telegram_id’])
+uid_str = str(user[“telegram_id”])
 b = InlineKeyboardBuilder()
 b.row(
-InlineKeyboardButton(text=“💎 Give Premium”, callback_data=f”adm_qgive_{uid_str}”),
+InlineKeyboardButton(text=“💎 Give Premium”,  callback_data=f”adm_qgive_{uid_str}”),
 InlineKeyboardButton(text=“❌ Revoke Premium”, callback_data=f”adm_qrevoke_{uid_str}”),
 )
-b.row(InlineKeyboardButton(text=“🔙 Users”, callback_data=“adm_users”),
-InlineKeyboardButton(text=“🏠 Main Menu”, callback_data=“menu_main”))
+b.row(
+InlineKeyboardButton(text=“🔙 Users”,    callback_data=“adm_users”),
+InlineKeyboardButton(text=“🏠 Main Menu”, callback_data=“menu_main”),
+)
 await msg.answer(txt, reply_markup=b.as_markup())
 await state.clear()
 
 @router.callback_query(F.data.startswith(“adm_qgive_”))
 async def cb_qgive(call: types.CallbackQuery, state: FSMContext):
 if not is_admin(call.from_user.id): return
-uid = int(call.data.replace(“adm_qgive_”,””))
+uid = int(call.data.replace(“adm_qgive_”, “”))
 await call.answer()
 await state.set_state(AdminStates.give_premium_days)
 await state.update_data(target_uid=uid, premium_action=“give”)
@@ -229,7 +232,7 @@ await call.message.answer(f”📅 Days of premium to give to <code>{uid}</code>
 @router.callback_query(F.data.startswith(“adm_qrevoke_”))
 async def cb_qrevoke(call: types.CallbackQuery):
 if not is_admin(call.from_user.id): return
-uid = int(call.data.replace(“adm_qrevoke_”,””))
+uid = int(call.data.replace(“adm_qrevoke_”, “”))
 await users_col.update_one({“telegram_id”: uid}, {”$set”: {“is_premium”: False, “premium_expiry”: None}})
 await call.answer(f”✅ Revoked premium from {uid}”)
 try:
@@ -244,15 +247,17 @@ if not is_admin(call.from_user.id): return
 await call.answer()
 b = InlineKeyboardBuilder()
 b.row(
-InlineKeyboardButton(text=“✅ Give Premium”,    callback_data=“adm_give_premium”),
-InlineKeyboardButton(text=“❌ Revoke Premium”,  callback_data=“adm_revoke_premium”),
+InlineKeyboardButton(text=“✅ Give Premium”,   callback_data=“adm_give_premium”),
+InlineKeyboardButton(text=“❌ Revoke Premium”, callback_data=“adm_revoke_premium”),
 )
 b.row(
-InlineKeyboardButton(text=“➕ Add Days”,        callback_data=“adm_add_days”),
-InlineKeyboardButton(text=“➖ Remove Days”,     callback_data=“adm_remove_days”),
+InlineKeyboardButton(text=“➕ Add Days”,       callback_data=“adm_add_days”),
+InlineKeyboardButton(text=“➖ Remove Days”,    callback_data=“adm_remove_days”),
 )
-b.row(InlineKeyboardButton(text=“🔙 Admin Panel”, callback_data=“adm_back”),
-InlineKeyboardButton(text=“🏠 Main Menu”,   callback_data=“menu_main”))
+b.row(
+InlineKeyboardButton(text=“🔙 Admin Panel”, callback_data=“adm_back”),
+InlineKeyboardButton(text=“🏠 Main Menu”,   callback_data=“menu_main”),
+)
 try: await call.message.edit_text(“💎 <b>Premium Management</b>”, reply_markup=b.as_markup())
 except Exception: await call.message.answer(“💎 <b>Premium Management</b>”, reply_markup=b.as_markup())
 
@@ -278,7 +283,7 @@ try: uid = int(msg.text.strip())
 except ValueError: await msg.answer(“❌ Invalid ID:”); return
 data = await state.get_data()
 await state.update_data(target_uid=uid)
-action = data.get(“premium_action”,“give”)
+action = data.get(“premium_action”, “give”)
 if action == “revoke”:
 await users_col.update_one({“telegram_id”: uid}, {”$set”: {“is_premium”: False, “premium_expiry”: None}})
 await msg.answer(f”✅ Premium revoked from <code>{uid}</code>.”)
@@ -287,17 +292,17 @@ except Exception: pass
 await state.clear()
 else:
 await state.set_state(AdminStates.give_premium_days)
-lbl = {“give”:“give”,“add”:“add”,“remove”:“remove”}.get(action,“give”)
+lbl = {“give”: “give”, “add”: “add”, “remove”: “remove”}.get(action, “give”)
 await msg.answer(f”📅 How many days to {lbl}?”)
 
 @router.message(AdminStates.give_premium_days)
 async def step_prem_days(msg: types.Message, state: FSMContext):
 try: days = int(msg.text.strip())
 except ValueError: await msg.answer(“❌ Enter a number:”); return
-data = await state.get_data()
-uid  = data[“target_uid”]; action = data.get(“premium_action”,“give”)
-now  = datetime.datetime.utcnow()
-user = await users_col.find_one({“telegram_id”: uid})
+data   = await state.get_data()
+uid    = data[“target_uid”]; action = data.get(“premium_action”, “give”)
+now    = datetime.datetime.utcnow()
+user   = await users_col.find_one({“telegram_id”: uid})
 
 ```
 if action == "give":
@@ -311,7 +316,7 @@ elif action == "add":
     base = curr if isinstance(curr, datetime.datetime) and curr > now else now
     exp  = base + datetime.timedelta(days=days)
     await users_col.update_one({"telegram_id": uid}, {"$set": {"is_premium": True, "premium_expiry": exp}}, upsert=True)
-    await msg.answer(f"✅ Added {days} days → new expiry {exp.strftime('%Y-%m-%d')}.")
+    await msg.answer(f"✅ Added {days} days -> new expiry {exp.strftime('%Y-%m-%d')}.")
     try: await msg.bot.send_message(uid, f"🎁 <b>{days} days</b> added to your Premium! Expires {exp.strftime('%Y-%m-%d')}.")
     except Exception: pass
 elif action == "remove":
@@ -323,7 +328,7 @@ elif action == "remove":
             await msg.answer(f"❌ Premium expired (removed {days} days from <code>{uid}</code>).")
         else:
             await users_col.update_one({"telegram_id": uid}, {"$set": {"premium_expiry": exp}})
-            await msg.answer(f"✅ Removed {days} days → new expiry {exp.strftime('%Y-%m-%d')}.")
+            await msg.answer(f"✅ Removed {days} days -> new expiry {exp.strftime('%Y-%m-%d')}.")
     else:
         await msg.answer("⚠️ No active expiry.")
 await state.clear()
@@ -339,11 +344,13 @@ channels = await get_force_join_channels()
 ch_list  = “\n”.join(f”• @{c}” for c in channels) or “None”
 b = InlineKeyboardBuilder()
 b.row(
-InlineKeyboardButton(text=“➕ Add”,     callback_data=“adm_fj_add”),
-InlineKeyboardButton(text=“❌ Remove”,  callback_data=“adm_fj_rm”),
+InlineKeyboardButton(text=“➕ Add”,    callback_data=“adm_fj_add”),
+InlineKeyboardButton(text=“❌ Remove”, callback_data=“adm_fj_rm”),
 )
-b.row(InlineKeyboardButton(text=“🔙 Admin Panel”, callback_data=“adm_back”),
-InlineKeyboardButton(text=“🏠 Main Menu”,   callback_data=“menu_main”))
+b.row(
+InlineKeyboardButton(text=“🔙 Admin Panel”, callback_data=“adm_back”),
+InlineKeyboardButton(text=“🏠 Main Menu”,   callback_data=“menu_main”),
+)
 try: await call.message.edit_text(f”🔒 <b>Force-Join Channels</b>\n\n{ch_list}”, reply_markup=b.as_markup())
 except Exception: await call.message.answer(f”🔒 <b>Force-Join Channels</b>\n\n{ch_list}”, reply_markup=b.as_markup())
 
@@ -355,7 +362,7 @@ await call.message.answer(“📢 Send channel username(s) to add (comma-separat
 
 @router.message(AdminStates.add_force_ch)
 async def step_add_fj(msg: types.Message, state: FSMContext):
-chs = [c.strip() for c in msg.text.replace(”,”,” “).split() if c.strip()]
+chs   = [c.strip() for c in msg.text.replace(”,”, “ “).split() if c.strip()]
 added = [ch for ch in chs if await add_force_join_channel(ch)]
 await msg.answer(f”✅ Added: {’, ’.join(added) or ‘None (already exist)’}”, reply_markup=_back())
 await state.clear()
@@ -365,7 +372,8 @@ async def cb_fj_rm(call: types.CallbackQuery):
 if not is_admin(call.from_user.id): return
 await call.answer()
 chs = await get_force_join_channels()
-if not chs: await call.message.answer(“No channels.”, reply_markup=*back()); return
+if not chs:
+await call.message.answer(“No channels.”, reply_markup=*back()); return
 b = InlineKeyboardBuilder()
 for ch in chs:
 b.row(InlineKeyboardButton(text=f”❌ @{ch}”, callback_data=f”adm_fj_rmch*{ch}”))
@@ -375,7 +383,7 @@ await call.message.answer(“Select channel to remove:”, reply_markup=b.as_mar
 @router.callback_query(F.data.startswith(“adm_fj_rmch_”))
 async def cb_fj_rmch(call: types.CallbackQuery):
 if not is_admin(call.from_user.id): return
-ch = call.data.replace(“adm_fj_rmch_”,””)
+ch = call.data.replace(“adm_fj_rmch_”, “”)
 ok = await remove_force_join_channel(ch)
 await call.answer(f”{‘✅ Removed’ if ok else ‘❌ Not found’}: @{ch}”)
 try: await call.message.delete()
@@ -413,11 +421,13 @@ chs = await get_auto_join_channels()
 ch_list = “, “.join(f”@{c}” for c in chs) or “None”
 b = InlineKeyboardBuilder()
 b.row(
-InlineKeyboardButton(text=“➕ Add Channels”,  callback_data=“adm_aj_add”),
-InlineKeyboardButton(text=“🗑 Clear All”,     callback_data=“adm_aj_clear”),
+InlineKeyboardButton(text=“➕ Add Channels”, callback_data=“adm_aj_add”),
+InlineKeyboardButton(text=“🗑 Clear All”,    callback_data=“adm_aj_clear”),
 )
-b.row(InlineKeyboardButton(text=“🔙 Admin Panel”, callback_data=“adm_back”),
-InlineKeyboardButton(text=“🏠 Main Menu”,   callback_data=“menu_main”))
+b.row(
+InlineKeyboardButton(text=“🔙 Admin Panel”, callback_data=“adm_back”),
+InlineKeyboardButton(text=“🏠 Main Menu”,   callback_data=“menu_main”),
+)
 txt = f”🤖 <b>Auto-Join Channels</b>\n(Free users auto-join these when adding account)\n\n{ch_list}”
 try: await call.message.edit_text(txt, reply_markup=b.as_markup())
 except Exception: await call.message.answer(txt, reply_markup=b.as_markup())
@@ -445,12 +455,14 @@ await set_setting(“auto_join_channels”, [])
 await call.answer(“✅ Cleared.”)
 await cb_autojoin(call)
 
-# ── Welcome Media (Start page) ────────────────────────────────────────────────
+# ── Media helpers ─────────────────────────────────────────────────────────────
 
 def _media_type_label(doc):
 if not doc: return “None”
 cap = (doc.get(“caption”) or “”)[:50]
 return f”Type: <b>{doc[‘media_type’]}</b>” + (f” - <i>{cap}</i>” if cap else “”)
+
+# ── Welcome Media (Start page) ────────────────────────────────────────────────
 
 @router.callback_query(F.data == “adm_welcome_media”)
 async def cb_welcome_media(call: types.CallbackQuery):
@@ -460,17 +472,15 @@ doc = await welcome_media_col.find_one({“type”: “start”})
 cur = _media_type_label(doc)
 b = InlineKeyboardBuilder()
 b.row(
-InlineKeyboardButton(text=“📤 Set Media”, callback_data=“adm_wm_set”),
+InlineKeyboardButton(text=“📤 Set Media”,        callback_data=“adm_wm_set”),
 InlineKeyboardButton(text=“✏️ Set Caption Only”, callback_data=“adm_wm_caption”),
 )
 b.row(InlineKeyboardButton(text=“🗑 Remove”, callback_data=“adm_wm_clear”))
-b.row(InlineKeyboardButton(text=“🔙 Admin Panel”, callback_data=“adm_back”),
-InlineKeyboardButton(text=“🏠 Main Menu”,   callback_data=“menu_main”))
-txt = (
-“🖼️ <b>Start Page Media</b>\n”
-“<i>Shown when user sends /start</i>\n\n”
-f”Current: {cur}”
+b.row(
+InlineKeyboardButton(text=“🔙 Admin Panel”, callback_data=“adm_back”),
+InlineKeyboardButton(text=“🏠 Main Menu”,   callback_data=“menu_main”),
 )
+txt = f”🖼️ <b>Start Page Media</b>\n<i>Shown when user sends /start</i>\n\nCurrent: {cur}”
 try: await call.message.edit_text(txt, reply_markup=b.as_markup())
 except Exception: await call.message.answer(txt, reply_markup=b.as_markup())
 
@@ -481,8 +491,7 @@ await call.answer()
 await state.update_data(wm_target=“start”)
 await state.set_state(AdminStates.welcome_media)
 await call.message.answer(
-“📤 <b>Set Start Page Media</b>\n\n”
-“Send a photo, video, or sticker.\n”
+“📤 <b>Set Start Page Media</b>\n\nSend a photo, video, or sticker.\n”
 “The caption of your message will be used as the start page text.\n\n”
 “<i>Tip: Send media with a caption for best results.</i>”
 )
@@ -494,15 +503,14 @@ await call.answer()
 await state.set_state(AdminStates.welcome_media)
 await state.update_data(wm_target=“start_caption_only”)
 await call.message.answer(
-“✏️ <b>Set Start Page Caption/Text</b>\n\n”
-“Send the text you want to show on the /start page.\n”
+“✏️ <b>Set Start Page Caption/Text</b>\n\nSend the text you want to show on the /start page.\n”
 “HTML is supported: <b>bold</b>, <i>italic</i>, <code>code</code>\n\n”
 “<i>(This updates the caption/text only - media is kept as-is.)</i>”
 )
 
 @router.message(AdminStates.welcome_media)
 async def step_wm(msg: types.Message, state: FSMContext):
-data = await state.get_data()
+data   = await state.get_data()
 target = data.get(“wm_target”, “start”)
 
 ```
@@ -519,18 +527,17 @@ if target == "start_caption_only":
     await msg.answer("✅ Start page caption updated!", reply_markup=_back())
     await state.clear(); return
 
-# Set media
 doc = {"type": "start", "caption": msg.caption or ""}
 if msg.photo:
-    doc.update({"media_type": "photo",   "file_id": msg.photo[-1].file_id})
+    doc.update({"media_type": "photo",    "file_id": msg.photo[-1].file_id})
 elif msg.video:
-    doc.update({"media_type": "video",   "file_id": msg.video.file_id})
+    doc.update({"media_type": "video",    "file_id": msg.video.file_id})
 elif msg.sticker:
-    doc.update({"media_type": "sticker", "file_id": msg.sticker.file_id})
+    doc.update({"media_type": "sticker",  "file_id": msg.sticker.file_id})
 elif msg.text:
-    doc.update({"media_type": "text",    "file_id": None, "caption": msg.text})
+    doc.update({"media_type": "text",     "file_id": None, "caption": msg.text})
 elif msg.document:
-    doc.update({"media_type": "document","file_id": msg.document.file_id})
+    doc.update({"media_type": "document", "file_id": msg.document.file_id})
 else:
     await msg.answer("⚠️ Unsupported media type. Send photo, video, sticker, or text.")
     await state.clear(); return
@@ -538,7 +545,7 @@ else:
 await welcome_media_col.replace_one({"type": "start"}, doc, upsert=True)
 await msg.answer(
     f"✅ Start page media set!\nType: <b>{doc['media_type']}</b>"
-    + (f"\nCaption: {doc['caption'][:80]}" if doc['caption'] else ""),
+    + (f"\nCaption: {doc['caption'][:80]}" if doc["caption"] else ""),
     reply_markup=_back()
 )
 await state.clear()
@@ -561,17 +568,15 @@ doc = await welcome_media_col.find_one({“type”: “home”})
 cur = _media_type_label(doc)
 b = InlineKeyboardBuilder()
 b.row(
-InlineKeyboardButton(text=“📤 Set Media”, callback_data=“adm_hm_set”),
+InlineKeyboardButton(text=“📤 Set Media”,        callback_data=“adm_hm_set”),
 InlineKeyboardButton(text=“✏️ Set Caption Only”, callback_data=“adm_hm_caption”),
 )
 b.row(InlineKeyboardButton(text=“🗑 Remove”, callback_data=“adm_hm_clear”))
-b.row(InlineKeyboardButton(text=“🔙 Admin Panel”, callback_data=“adm_back”),
-InlineKeyboardButton(text=“🏠 Main Menu”,   callback_data=“menu_main”))
-txt = (
-“🏠 <b>Main Page Media</b>\n”
-“<i>Shown on the Main Menu (🏠 button)</i>\n\n”
-f”Current: {cur}”
+b.row(
+InlineKeyboardButton(text=“🔙 Admin Panel”, callback_data=“adm_back”),
+InlineKeyboardButton(text=“🏠 Main Menu”,   callback_data=“menu_main”),
 )
+txt = f”🏠 <b>Main Page Media</b>\n<i>Shown on the Main Menu (🏠 button)</i>\n\nCurrent: {cur}”
 try: await call.message.edit_text(txt, reply_markup=b.as_markup())
 except Exception: await call.message.answer(txt, reply_markup=b.as_markup())
 
@@ -582,8 +587,7 @@ await call.answer()
 await state.update_data(wm_target=“home”)
 await state.set_state(AdminStates.welcome_media_home)
 await call.message.answer(
-“📤 <b>Set Main Page Media</b>\n\n”
-“Send a photo, video, or sticker.\n”
+“📤 <b>Set Main Page Media</b>\n\nSend a photo, video, or sticker.\n”
 “The caption of your message will be used as the main menu text.\n\n”
 “<i>Tip: Send media with a caption for best results.</i>”
 )
@@ -595,15 +599,14 @@ await call.answer()
 await state.set_state(AdminStates.welcome_media_home)
 await state.update_data(wm_target=“home_caption_only”)
 await call.message.answer(
-“✏️ <b>Set Main Menu Caption/Text</b>\n\n”
-“Send the text you want to show on the main menu.\n”
+“✏️ <b>Set Main Menu Caption/Text</b>\n\nSend the text you want to show on the main menu.\n”
 “HTML is supported: <b>bold</b>, <i>italic</i>, <code>code</code>\n\n”
 “<i>(This updates the caption/text only - media is kept as-is.)</i>”
 )
 
 @router.message(AdminStates.welcome_media_home)
 async def step_wm_home(msg: types.Message, state: FSMContext):
-data = await state.get_data()
+data   = await state.get_data()
 target = data.get(“wm_target”, “home”)
 
 ```
@@ -622,15 +625,15 @@ if target == "home_caption_only":
 
 doc = {"type": "home", "caption": msg.caption or ""}
 if msg.photo:
-    doc.update({"media_type": "photo",   "file_id": msg.photo[-1].file_id})
+    doc.update({"media_type": "photo",    "file_id": msg.photo[-1].file_id})
 elif msg.video:
-    doc.update({"media_type": "video",   "file_id": msg.video.file_id})
+    doc.update({"media_type": "video",    "file_id": msg.video.file_id})
 elif msg.sticker:
-    doc.update({"media_type": "sticker", "file_id": msg.sticker.file_id})
+    doc.update({"media_type": "sticker",  "file_id": msg.sticker.file_id})
 elif msg.text:
-    doc.update({"media_type": "text",    "file_id": None, "caption": msg.text})
+    doc.update({"media_type": "text",     "file_id": None, "caption": msg.text})
 elif msg.document:
-    doc.update({"media_type": "document","file_id": msg.document.file_id})
+    doc.update({"media_type": "document", "file_id": msg.document.file_id})
 else:
     await msg.answer("⚠️ Unsupported media type. Send photo, video, sticker, or text.")
     await state.clear(); return
@@ -638,7 +641,7 @@ else:
 await welcome_media_col.replace_one({"type": "home"}, doc, upsert=True)
 await msg.answer(
     f"✅ Main page media set!\nType: <b>{doc['media_type']}</b>"
-    + (f"\nCaption: {doc['caption'][:80]}" if doc['caption'] else ""),
+    + (f"\nCaption: {doc['caption'][:80]}" if doc["caption"] else ""),
     reply_markup=_back()
 )
 await state.clear()
@@ -662,8 +665,10 @@ status_txt = “🔴 <b>ON</b> (users see maintenance notice)” if is_maint els
 b = InlineKeyboardBuilder()
 toggle_lbl = “🟢 Turn OFF Maintenance” if is_maint else “🔴 Turn ON Maintenance”
 b.row(InlineKeyboardButton(text=toggle_lbl, callback_data=“adm_maint_toggle”))
-b.row(InlineKeyboardButton(text=“🔙 Admin Panel”, callback_data=“adm_back”),
-InlineKeyboardButton(text=“🏠 Main Menu”,   callback_data=“menu_main”))
+b.row(
+InlineKeyboardButton(text=“🔙 Admin Panel”, callback_data=“adm_back”),
+InlineKeyboardButton(text=“🏠 Main Menu”,   callback_data=“menu_main”),
+)
 txt = f”🚧 <b>Payment Maintenance Mode</b>\n\nStatus: {status_txt}\n\nWhen ON, users tapping any payment button will see a maintenance notice instead.”
 try: await call.message.edit_text(txt, reply_markup=b.as_markup())
 except Exception: await call.message.answer(txt, reply_markup=b.as_markup())
@@ -683,10 +688,10 @@ await cb_maintenance(call)
 async def cb_payment(call: types.CallbackQuery):
 if not is_admin(call.from_user.id): return
 await call.answer()
-crypto = await get_setting(“crypto_address”,“Not set”)
-upi    = await get_setting(“upi_id”,“Not set”)
-stars  = await get_setting(“stars_price”,500)
-days   = await get_setting(“premium_days”,30)
+crypto = await get_setting(“crypto_address”, “Not set”)
+upi    = await get_setting(“upi_id”, “Not set”)
+stars  = await get_setting(“stars_price”, 500)
+days   = await get_setting(“premium_days”, 30)
 b = InlineKeyboardBuilder()
 b.row(
 InlineKeyboardButton(text=“🪙 Crypto Address”, callback_data=“adm_pay_crypto”),
@@ -696,11 +701,11 @@ b.row(
 InlineKeyboardButton(text=“⭐ Stars Price”,    callback_data=“adm_pay_stars”),
 InlineKeyboardButton(text=“📅 Premium Days”,   callback_data=“adm_pay_days”),
 )
+b.row(InlineKeyboardButton(text=“💎 Manage Plans”, callback_data=“adm_plans”))
 b.row(
-InlineKeyboardButton(text=“💎 Manage Plans”,   callback_data=“adm_plans”),
+InlineKeyboardButton(text=“🔙 Admin Panel”, callback_data=“adm_back”),
+InlineKeyboardButton(text=“🏠 Main Menu”,   callback_data=“menu_main”),
 )
-b.row(InlineKeyboardButton(text=“🔙 Admin Panel”, callback_data=“adm_back”),
-InlineKeyboardButton(text=“🏠 Main Menu”,   callback_data=“menu_main”))
 txt = (
 f”💰 <b>Payment Configuration</b>\n\n”
 f”🪙 Crypto: <code>{crypto}</code>\n”
@@ -712,10 +717,10 @@ try: await call.message.edit_text(txt, reply_markup=b.as_markup())
 except Exception: await call.message.answer(txt, reply_markup=b.as_markup())
 
 _PAY_KEYS = {
-“adm_pay_crypto”: (“crypto_address”,  “🪙 New crypto wallet address:”),
-“adm_pay_upi”:    (“upi_id”,          “📱 New UPI ID:”),
-“adm_pay_stars”:  (“stars_price”,     “⭐ New Stars price (number):”),
-“adm_pay_days”:   (“premium_days”,    “📅 New premium duration in days:”),
+“adm_pay_crypto”: (“crypto_address”, “🪙 New crypto wallet address:”),
+“adm_pay_upi”:    (“upi_id”,         “📱 New UPI ID:”),
+“adm_pay_stars”:  (“stars_price”,    “⭐ New Stars price (number):”),
+“adm_pay_days”:   (“premium_days”,   “📅 New premium duration in days:”),
 }
 
 @router.callback_query(F.data.startswith(“adm_pay_”))
@@ -725,7 +730,7 @@ cfg = _PAY_KEYS.get(call.data)
 if not cfg: return
 await call.answer()
 await state.set_state(AdminStates.pay_val)
-await state.update_data(pay_key=cfg[0], pay_numeric=call.data in (“adm_pay_stars”,“adm_pay_days”))
+await state.update_data(pay_key=cfg[0], pay_numeric=call.data in (“adm_pay_stars”, “adm_pay_days”))
 await call.message.answer(cfg[1])
 
 @router.message(AdminStates.pay_val)
@@ -751,23 +756,21 @@ b.row(InlineKeyboardButton(text=“➕ Add New Plan”, callback_data=“adm_pla
 for p in plans:
 b.row(
 InlineKeyboardButton(text=f”✏️ {p[‘name’]}”, callback_data=f”adm_plan_edit_{p[‘id’]}”),
-InlineKeyboardButton(text=f”🗑 Delete”,       callback_data=f”adm_plan_del_{p[‘id’]}”),
+InlineKeyboardButton(text=“🗑 Delete”,        callback_data=f”adm_plan_del_{p[‘id’]}”),
 )
-b.row(InlineKeyboardButton(text=“🔙 Payment Config”, callback_data=“adm_payment”),
-InlineKeyboardButton(text=“🏠 Main Menu”,      callback_data=“menu_main”))
-
-```
-txt = "💎 <b>Premium Plans</b>\n\n"
+b.row(
+InlineKeyboardButton(text=“🔙 Payment Config”, callback_data=“adm_payment”),
+InlineKeyboardButton(text=“🏠 Main Menu”,      callback_data=“menu_main”),
+)
+txt = “💎 <b>Premium Plans</b>\n\n”
 for p in plans:
-    acc  = "∞" if p.get("accounts",  0) == 0 else str(p["accounts"])
-    camp = "∞" if p.get("campaigns", 0) == 0 else str(p["campaigns"])
-    txt += f"• <b>{p['name']}</b> - ⭐{p['stars']} / {p['days']}d | 📱{acc} | 📣{camp}\n"
+acc  = “∞” if p.get(“accounts”,  0) == 0 else str(p[“accounts”])
+camp = “∞” if p.get(“campaigns”, 0) == 0 else str(p[“campaigns”])
+txt += f”• <b>{p[‘name’]}</b> - ⭐{p[‘stars’]} / {p[‘days’]}d | 📱{acc} | 📣{camp}\n”
 if not plans:
-    txt += "No plans yet. Add one!"
-
+txt += “No plans yet. Add one!”
 try: await call.message.edit_text(txt, reply_markup=b.as_markup())
 except Exception: await call.message.answer(txt, reply_markup=b.as_markup())
-```
 
 @router.callback_query(F.data == “adm_plan_add”)
 async def cb_plan_add(call: types.CallbackQuery, state: FSMContext):
@@ -811,7 +814,6 @@ await msg.answer(f”❌ Parse error: {e}”); return
 
 ```
 plans = await get_premium_plans()
-# Don't include the auto-generated default if it's the only one
 if len(plans) == 1 and plans[0].get("id") == "basic" and plans[0].get("name") == "Basic Premium":
     plans = []
 plans.append(plan)
@@ -819,8 +821,8 @@ await set_premium_plans(plans)
 await msg.answer(
     f"✅ Plan <b>{plan['name']}</b> added!\n"
     f"⭐ {plan['stars']} Stars | {plan['days']} days | "
-    f"📱 {'∞' if plan['accounts']==0 else plan['accounts']} | "
-    f"📣 {'∞' if plan['campaigns']==0 else plan['campaigns']}",
+    f"📱 {'∞' if plan['accounts'] == 0 else plan['accounts']} | "
+    f"📣 {'∞' if plan['campaigns'] == 0 else plan['campaigns']}",
     reply_markup=_back("adm_plans", "🔙 Plans")
 )
 await state.clear()
@@ -848,8 +850,7 @@ await call.answer()
 await state.set_state(AdminStates.plan_edit)
 await state.update_data(editing_plan_id=plan_id)
 await call.message.answer(
-f”✏️ <b>Edit Plan: {plan[‘name’]}</b>\n\n”
-f”Send updated values (same format). Current:\n”
+f”✏️ <b>Edit Plan: {plan[‘name’]}</b>\n\nSend updated values (same format). Current:\n”
 f”<code>name: {plan[‘name’]}\n”
 f”stars: {plan[‘stars’]}\n”
 f”days: {plan[‘days’]}\n”
@@ -876,10 +877,10 @@ for line in lines:
 
 plan = plans[idx]
 if data.get("name"):      plan["name"]      = data["name"]
-if data.get("stars"):     plan["stars"]      = int(data["stars"])
-if data.get("days"):      plan["days"]       = int(data["days"])
-if "accounts"  in data:   plan["accounts"]   = int(data["accounts"])
-if "campaigns" in data:   plan["campaigns"]  = int(data["campaigns"])
+if data.get("stars"):     plan["stars"]     = int(data["stars"])
+if data.get("days"):      plan["days"]      = int(data["days"])
+if "accounts"  in data:   plan["accounts"]  = int(data["accounts"])
+if "campaigns" in data:   plan["campaigns"] = int(data["campaigns"])
 plans[idx] = plan
 await set_premium_plans(plans)
 await msg.answer(f"✅ Plan <b>{plan['name']}</b> updated!", reply_markup=_back("adm_plans", "🔙 Plans"))
@@ -899,15 +900,17 @@ prem_acc  = “∞ Unlimited” if prem[“accounts”]  == 0 else str(prem[“a
 prem_camp = “∞ Unlimited” if prem[“campaigns”] == 0 else str(prem[“campaigns”])
 b = InlineKeyboardBuilder()
 b.row(
-InlineKeyboardButton(text=“📱 Free Account Limit”,    callback_data=“adm_lim_free_acc”),
-InlineKeyboardButton(text=“📣 Free Campaign Limit”,   callback_data=“adm_lim_free_camp”),
+InlineKeyboardButton(text=“📱 Free Account Limit”,  callback_data=“adm_lim_free_acc”),
+InlineKeyboardButton(text=“📣 Free Campaign Limit”, callback_data=“adm_lim_free_camp”),
 )
 b.row(
-InlineKeyboardButton(text=“💎 Prem Account Limit”,    callback_data=“adm_lim_prem_acc”),
-InlineKeyboardButton(text=“💎 Prem Campaign Limit”,   callback_data=“adm_lim_prem_camp”),
+InlineKeyboardButton(text=“💎 Prem Account Limit”,  callback_data=“adm_lim_prem_acc”),
+InlineKeyboardButton(text=“💎 Prem Campaign Limit”, callback_data=“adm_lim_prem_camp”),
 )
-b.row(InlineKeyboardButton(text=“🔙 Admin Panel”, callback_data=“adm_back”),
-InlineKeyboardButton(text=“🏠 Main Menu”,   callback_data=“menu_main”))
+b.row(
+InlineKeyboardButton(text=“🔙 Admin Panel”, callback_data=“adm_back”),
+InlineKeyboardButton(text=“🏠 Main Menu”,   callback_data=“menu_main”),
+)
 txt = (
 f”📏 <b>User Limits</b>\n\n”
 f”<b>🆓 Free Users:</b>\n”
@@ -922,10 +925,10 @@ try: await call.message.edit_text(txt, reply_markup=b.as_markup())
 except Exception: await call.message.answer(txt, reply_markup=b.as_markup())
 
 _LIMIT_KEY_MAP = {
-“adm_lim_free_acc”:  (“free_account_limit”,    “🆓 Free account limit (number):”),
-“adm_lim_free_camp”: (“free_campaign_limit”,   “🆓 Free campaign limit (number):”),
-“adm_lim_prem_acc”:  (“premium_account_limit”, “💎 Premium account limit (0 = unlimited):”),
-“adm_lim_prem_camp”: (“premium_campaign_limit”,“💎 Premium campaign limit (0 = unlimited):”),
+“adm_lim_free_acc”:  (“free_account_limit”,     “🆓 Free account limit (number):”),
+“adm_lim_free_camp”: (“free_campaign_limit”,    “🆓 Free campaign limit (number):”),
+“adm_lim_prem_acc”:  (“premium_account_limit”,  “💎 Premium account limit (0 = unlimited):”),
+“adm_lim_prem_camp”: (“premium_campaign_limit”, “💎 Premium campaign limit (0 = unlimited):”),
 }
 
 @router.callback_query(F.data.startswith(“adm_lim_”))
@@ -954,15 +957,17 @@ await state.clear()
 async def cb_settings(call: types.CallbackQuery):
 if not is_admin(call.from_user.id): return
 await call.answer()
-bot_u   = await get_setting(“bot_username”,“falcronadsbot”)
-contact = await get_setting(“admin_contact_username”,””)
+bot_u   = await get_setting(“bot_username”, “falcronadsbot”)
+contact = await get_setting(“admin_contact_username”, “”)
 b = InlineKeyboardBuilder()
 b.row(
-InlineKeyboardButton(text=“🤖 Bot Username”,    callback_data=“adm_set_botuser”),
-InlineKeyboardButton(text=“📞 Admin Contact”,   callback_data=“adm_set_contact”),
+InlineKeyboardButton(text=“🤖 Bot Username”,  callback_data=“adm_set_botuser”),
+InlineKeyboardButton(text=“📞 Admin Contact”, callback_data=“adm_set_contact”),
 )
-b.row(InlineKeyboardButton(text=“🔙 Admin Panel”, callback_data=“adm_back”),
-InlineKeyboardButton(text=“🏠 Main Menu”,   callback_data=“menu_main”))
+b.row(
+InlineKeyboardButton(text=“🔙 Admin Panel”, callback_data=“adm_back”),
+InlineKeyboardButton(text=“🏠 Main Menu”,   callback_data=“menu_main”),
+)
 txt = f”⚙️ <b>Bot Settings</b>\n\n🤖 Bot Username: @{bot_u}\n📞 Admin Contact: @{contact or ‘not set’}”
 try: await call.message.edit_text(txt, reply_markup=b.as_markup())
 except Exception: await call.message.answer(txt, reply_markup=b.as_markup())
@@ -972,8 +977,8 @@ async def cb_set_something(call: types.CallbackQuery, state: FSMContext):
 if not is_admin(call.from_user.id): return
 await call.answer()
 key_map = {
-“adm_set_botuser”: (“bot_username”,            “🤖 New bot username (without @):”),
-“adm_set_contact”: (“admin_contact_username”,  “📞 New admin contact username (without @):”),
+“adm_set_botuser”: (“bot_username”,           “🤖 New bot username (without @):”),
+“adm_set_contact”: (“admin_contact_username”, “📞 New admin contact username (without @):”),
 }
 cfg = key_map.get(call.data)
 if not cfg: return
@@ -985,7 +990,7 @@ await call.message.answer(cfg[1])
 async def step_setting_val(msg: types.Message, state: FSMContext):
 data = await state.get_data()
 await set_setting(data[“setting_key”], msg.text.strip())
-await msg.answer(f”✅ Updated!”, reply_markup=_back())
+await msg.answer(“✅ Updated!”, reply_markup=_back())
 await state.clear()
 
 # ── System Logs ───────────────────────────────────────────────────────────────
@@ -995,7 +1000,7 @@ async def cb_syslogs(call: types.CallbackQuery):
 if not is_admin(call.from_user.id): return
 await call.answer()
 try:
-with open(“bot.log”,“r”,encoding=“utf-8”) as f:
+with open(“bot.log”, “r”, encoding=“utf-8”) as f:
 lines = f.readlines()
 last = “”.join(lines[-35:])
 await call.message.answer(f”<pre>{last[-3900:]}</pre>”, reply_markup=_back())
@@ -1019,12 +1024,12 @@ reply_markup=_back()
 async def cb_all_campaigns(call: types.CallbackQuery):
 if not is_admin(call.from_user.id): return
 await call.answer()
-camps = await campaigns_col.find({}).sort(”_id”,-1).to_list(20)
+camps = await campaigns_col.find({}).sort(”_id”, -1).to_list(20)
 if not camps:
 return await call.message.answer(“No campaigns.”, reply_markup=_back())
 txt = “📣 <b>All Campaigns (latest 20)</b>\n\n”
 for c in camps:
-icon = {“active”:“▶️”,“paused”:“⏸”,“stopped”:“⏹”}.get(c.get(“status”,“stopped”),“❓”)
+icon = {“active”: “▶️”, “paused”: “⏸”, “stopped”: “⏹”}.get(c.get(“status”, “stopped”), “❓”)
 txt += f”{icon} <b>{c[‘name’]}</b> - owner <code>{c[‘owner_id’]}</code>\n”
 try: await call.message.edit_text(txt, reply_markup=_back())
 except Exception: await call.message.answer(txt, reply_markup=_back())
@@ -1033,7 +1038,7 @@ except Exception: await call.message.answer(txt, reply_markup=_back())
 async def cb_all_accounts(call: types.CallbackQuery):
 if not is_admin(call.from_user.id): return
 await call.answer()
-accs = await accounts_col.find({}).sort(”_id”,-1).to_list(25)
+accs = await accounts_col.find({}).sort(”_id”, -1).to_list(25)
 if not accs:
 return await call.message.answer(“No accounts.”, reply_markup=_back())
 txt = “🔐 <b>All Accounts (latest 25)</b>\n\n”
@@ -1046,7 +1051,7 @@ except Exception: await call.message.answer(txt, reply_markup=_back())
 async def cmd_stats(msg: types.Message):
 if not is_admin(msg.from_user.id): return await msg.answer(“🚫 Not authorized.”)
 total_u = await users_col.count_documents({})
-prem_u  = await users_col.count_documents({“is_premium”:True})
+prem_u  = await users_col.count_documents({“is_premium”: True})
 camps   = await campaigns_col.count_documents({})
 accs    = await accounts_col.count_documents({})
 await msg.answer(
