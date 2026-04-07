@@ -21,7 +21,7 @@ not_joined = []
 for ch in channels:
 try:
 m = await bot.get_chat_member(f”@{ch}”, uid)
-if m.status in (“left”,“kicked”,“banned”):
+if m.status in (“left”, “kicked”, “banned”):
 not_joined.append(ch)
 except Exception:
 not_joined.append(ch)
@@ -39,25 +39,25 @@ return b.as_markup()
 def main_menu_keyboard(is_admin=False, is_premium=False) -> InlineKeyboardMarkup:
 b = InlineKeyboardBuilder()
 b.row(
-InlineKeyboardButton(text=“📱 Accounts”,    callback_data=“menu_accounts”),
-InlineKeyboardButton(text=“📣 Campaigns”,   callback_data=“menu_campaigns”),
+InlineKeyboardButton(text=“📱 Accounts”,     callback_data=“menu_accounts”),
+InlineKeyboardButton(text=“📣 Campaigns”,    callback_data=“menu_campaigns”),
 )
 b.row(
-InlineKeyboardButton(text=“🔍 Scraper”,     callback_data=“menu_scraper”),
-InlineKeyboardButton(text=“📋 My Logs”,     callback_data=“menu_logs”),
+InlineKeyboardButton(text=“🔍 Scraper”,      callback_data=“menu_scraper”),
+InlineKeyboardButton(text=“📋 My Logs”,      callback_data=“menu_logs”),
 )
 b.row(
-InlineKeyboardButton(text=“🤖 AI Tools”,    callback_data=“menu_ai”),
-InlineKeyboardButton(text=“📤 Import/Export”,callback_data=“menu_import_export”),
+InlineKeyboardButton(text=“🤖 AI Tools”,     callback_data=“menu_ai”),
+InlineKeyboardButton(text=“📤 Import/Export”, callback_data=“menu_import_export”),
 )
 b.row(
-InlineKeyboardButton(text=“💾 Backup”,      callback_data=“menu_backup”),
-InlineKeyboardButton(text=“🌐 Language”,    callback_data=“menu_language”),
+InlineKeyboardButton(text=“💾 Backup”,       callback_data=“menu_backup”),
+InlineKeyboardButton(text=“🌐 Language”,     callback_data=“menu_language”),
 )
 prem_lbl = “💎 Premium ✅” if is_premium else “💎 Get Premium”
 b.row(
-InlineKeyboardButton(text=prem_lbl,         callback_data=“menu_premium”),
-InlineKeyboardButton(text=“❓ Help”,         callback_data=“menu_help”),
+InlineKeyboardButton(text=prem_lbl,          callback_data=“menu_premium”),
+InlineKeyboardButton(text=“❓ Help”,          callback_data=“menu_help”),
 )
 if is_admin:
 b.row(InlineKeyboardButton(text=“🛠️ Admin Panel”, callback_data=“menu_admin”))
@@ -227,12 +227,12 @@ async def cb_menu_accounts(call: types.CallbackQuery):
 await call.answer()
 b = InlineKeyboardBuilder()
 b.row(
-InlineKeyboardButton(text=“➕ Add via OTP”,      callback_data=“acc_add_otp”),
-InlineKeyboardButton(text=“📋 Add via Session”,  callback_data=“acc_add_session”),
+InlineKeyboardButton(text=“➕ Add via OTP”,     callback_data=“acc_add_otp”),
+InlineKeyboardButton(text=“📋 Add via Session”, callback_data=“acc_add_session”),
 )
 b.row(
-InlineKeyboardButton(text=“📱 My Accounts”,      callback_data=“acc_list”),
-InlineKeyboardButton(text=“❌ Remove Account”,   callback_data=“acc_remove”),
+InlineKeyboardButton(text=“📱 My Accounts”,     callback_data=“acc_list”),
+InlineKeyboardButton(text=“❌ Remove Account”,  callback_data=“acc_remove”),
 )
 b.row(InlineKeyboardButton(text=“🏠 Main Menu”, callback_data=“menu_main”))
 try: await call.message.edit_text(“📱 <b>Account Management</b>”, reply_markup=b.as_markup())
@@ -248,9 +248,7 @@ b.row(
 InlineKeyboardButton(text=“➕ New Message Campaign”, callback_data=“camp_new_msg”),
 InlineKeyboardButton(text=“🔗 Forward Post Link”,    callback_data=“camp_from_link”),
 )
-b.row(
-InlineKeyboardButton(text=“📋 My Campaigns”,         callback_data=“camp_list”),
-)
+b.row(InlineKeyboardButton(text=“📋 My Campaigns”, callback_data=“camp_list”))
 b.row(InlineKeyboardButton(text=“🏠 Main Menu”, callback_data=“menu_main”))
 try: await call.message.edit_text(“📣 <b>Campaign Management</b>”, reply_markup=b.as_markup())
 except Exception: await call.message.answer(“📣 <b>Campaign Management</b>”, reply_markup=b.as_markup())
@@ -262,8 +260,8 @@ async def cb_menu_scraper(call: types.CallbackQuery):
 await call.answer()
 b = InlineKeyboardBuilder()
 b.row(
-InlineKeyboardButton(text=“🔍 Scrape by Keyword”,  callback_data=“scraper_search”),
-InlineKeyboardButton(text=“👥 My Joined Groups”,   callback_data=“scraper_groups”),
+InlineKeyboardButton(text=“🔍 Scrape by Keyword”, callback_data=“scraper_search”),
+InlineKeyboardButton(text=“👥 My Joined Groups”,  callback_data=“scraper_groups”),
 )
 b.row(InlineKeyboardButton(text=“🚀 Auto-Join Groups”, callback_data=“scraper_autojoin”))
 b.row(InlineKeyboardButton(text=“🏠 Main Menu”,        callback_data=“menu_main”))
@@ -276,7 +274,7 @@ except Exception: await call.message.answer(“🔍 <b>Group Scraper</b>”, rep
 async def cb_menu_logs(call: types.CallbackQuery):
 await call.answer()
 from database import logs_col
-logs = await logs_col.find({“account_owner”: call.from_user.id}).sort(“timestamp”,-1).to_list(20)
+logs = await logs_col.find({“account_owner”: call.from_user.id}).sort(“timestamp”, -1).to_list(20)
 b = InlineKeyboardBuilder()
 b.row(InlineKeyboardButton(text=“🏠 Main Menu”, callback_data=“menu_main”))
 if not logs:
@@ -284,8 +282,8 @@ return await call.message.answer(“📋 <b>My Logs</b>\n\nNo logs yet.”, repl
 txt = “📋 <b>Recent Logs (last 20)</b>\n\n”
 for l in logs:
 ts   = l[“timestamp”].strftime(”%m-%d %H:%M”) if “timestamp” in l else “?”
-icon = “✅” if l.get(“status”)==“success” else “❌”
-txt += f”{icon} <code>{l.get(‘group’,’?’)}</code> - {ts}\n”
+icon = “✅” if l.get(“status”) == “success” else “❌”
+txt += f”{icon} <code>{l.get(‘group’, ‘?’)}</code> - {ts}\n”
 try: await call.message.edit_text(txt, reply_markup=b.as_markup())
 except Exception: await call.message.answer(txt, reply_markup=b.as_markup())
 
@@ -296,14 +294,14 @@ async def cb_menu_ai(call: types.CallbackQuery):
 await call.answer()
 b = InlineKeyboardBuilder()
 b.row(
-InlineKeyboardButton(text=“✍️ Write Promo”,  callback_data=“ai_write”),
-InlineKeyboardButton(text=“🌐 Translate”,    callback_data=“ai_translate”),
+InlineKeyboardButton(text=“✍️ Write Promo”, callback_data=“ai_write”),
+InlineKeyboardButton(text=“🌐 Translate”,   callback_data=“ai_translate”),
 )
 b.row(
-InlineKeyboardButton(text=“🔀 Variations”,   callback_data=“ai_variation”),
-InlineKeyboardButton(text=“📊 Spam Score”,   callback_data=“ai_score”),
+InlineKeyboardButton(text=“🔀 Variations”,  callback_data=“ai_variation”),
+InlineKeyboardButton(text=“📊 Spam Score”,  callback_data=“ai_score”),
 )
-b.row(InlineKeyboardButton(text=“🏠 Main Menu”,  callback_data=“menu_main”))
+b.row(InlineKeyboardButton(text=“🏠 Main Menu”, callback_data=“menu_main”))
 try: await call.message.edit_text(“🤖 <b>AI Writing Tools</b>”, reply_markup=b.as_markup())
 except Exception: await call.message.answer(“🤖 <b>AI Writing Tools</b>”, reply_markup=b.as_markup())
 
@@ -350,7 +348,7 @@ except Exception: await call.message.answer(“🌐 <b>Choose Language</b>”, r
 async def set_lang(call: types.CallbackQuery):
 lang = call.data.split(”_”)[1]
 await users_col.update_one({“telegram_id”: call.from_user.id}, {”$set”: {“language”: lang}}, upsert=True)
-lbl = “English” if lang==“en” else “हिन्दी”
+lbl = “English” if lang == “en” else “हिन्दी”
 await call.answer(f”✅ Language set to {lbl}”)
 
 # ── Premium sub-menu ──────────────────────────────────────────────────────────
@@ -366,14 +364,13 @@ if is_premium and user.get(“premium_expiry”):
 exp = user[“premium_expiry”]
 if isinstance(exp, datetime.datetime):
 rem = (exp - datetime.datetime.utcnow()).days
-expiry_txt = f”\n⏳ Expires in <b>{max(0,rem)}</b> days ({exp.strftime(’%Y-%m-%d’)})”
+expiry_txt = f”\n⏳ Expires in <b>{max(0, rem)}</b> days ({exp.strftime(’%Y-%m-%d’)})”
 
 ```
 plans       = await get_premium_plans()
 crypto_addr = await get_setting("crypto_address", "Not configured")
 upi_id      = await get_setting("upi_id", "Not configured")
 
-# Build plans list text
 plans_txt = ""
 for p in plans:
     acc_lbl  = "∞" if p.get("accounts", 0) == 0 else str(p["accounts"])
@@ -414,26 +411,22 @@ except Exception: await call.message.answer(txt, reply_markup=b.as_markup())
 async def cb_pay_plan(call: types.CallbackQuery):
 await call.answer()
 if await get_payment_maintenance():
-await call.message.answer(
-“🚧 <b>Payment system is under maintenance.</b>\n\nPlease try again later.”
-); return
+await call.message.answer(“🚧 <b>Payment system is under maintenance.</b>\n\nPlease try again later.”)
+return
 plan_id = call.data.replace(“pay_plan_”, “”)
 plans   = await get_premium_plans()
 plan    = next((p for p in plans if p[“id”] == plan_id), None)
 if not plan:
 await call.message.answer(“❌ Plan not found.”); return
 stars = int(plan[“stars”])
-# Store plan_id in payload so successful_payment knows which plan was bought
 await call.message.answer_invoice(
 title=f”💎 {plan[‘name’]}”,
-description=f”{plan[‘days’]} days premium - {plan.get(‘accounts’,0) or ‘∞’} accounts, {plan.get(‘campaigns’,0) or ‘∞’} campaigns.”,
+description=f”{plan[‘days’]} days premium - {plan.get(‘accounts’, 0) or ‘∞’} accounts, {plan.get(‘campaigns’, 0) or ‘∞’} campaigns.”,
 payload=f”premium_plan_{plan_id}”,
-provider_token=””,  # Empty string required for Telegram Stars (XTR)
+provider_token=””,
 currency=“XTR”,
 prices=[types.LabeledPrice(label=plan[“name”], amount=stars)],
 )
-
-# pay_stars_ now handled by pay_plan_ - kept for backward compat
 
 @router.message(F.successful_payment)
 async def successful_payment(msg: types.Message):
@@ -442,7 +435,6 @@ uid     = msg.from_user.id
 payload = msg.successful_payment.invoice_payload
 
 ```
-# Determine which plan was purchased
 days = 30; plan_name = "Premium"
 acc_limit = 0; camp_limit = 0
 if payload.startswith("premium_plan_"):
@@ -459,11 +451,10 @@ else:
 
 expiry = datetime.datetime.utcnow() + datetime.timedelta(days=days)
 update_fields = {
-    "is_premium":    True,
+    "is_premium":     True,
     "premium_expiry": expiry,
-    "premium_plan":  plan_name,
+    "premium_plan":   plan_name,
 }
-# If plan has specific limits, store them on the user
 if acc_limit > 0:
     update_fields["premium_account_limit_override"] = acc_limit
 if camp_limit > 0:
@@ -488,13 +479,12 @@ async def cb_pay_manual(call: types.CallbackQuery):
 await call.answer()
 if await get_payment_maintenance():
 await call.message.answer(
-“🚧 <b>Payment system is under maintenance.</b>\n\n”
-“Please try again later or contact the admin.”,
+“🚧 <b>Payment system is under maintenance.</b>\n\nPlease try again later or contact the admin.”
 ); return
-crypto = await get_setting(“crypto_address”,“Not configured”)
-upi    = await get_setting(“upi_id”,“Not configured”)
-stars  = await get_setting(“stars_price”,500)
-days   = await get_setting(“premium_days”,30)
+crypto = await get_setting(“crypto_address”, “Not configured”)
+upi    = await get_setting(“upi_id”, “Not configured”)
+stars  = await get_setting(“stars_price”, 500)
+days   = await get_setting(“premium_days”, 30)
 b = InlineKeyboardBuilder()
 b.row(InlineKeyboardButton(text=“🔙 Back”, callback_data=“menu_premium”))
 await call.message.answer(
@@ -502,14 +492,14 @@ f”💰 <b>Manual Payment</b>\n\n”
 f”🪙 <b>Crypto:</b> <code>{crypto}</code>\n”
 f”📱 <b>UPI:</b> <code>{upi}</code>\n\n”
 f”Amount ≈ {stars} Stars ({days} days premium)\n\n”
-f”After payment, send screenshot to admin via 📞 Contact Admin.”,
+“After payment, send screenshot to admin via 📞 Contact Admin.”,
 reply_markup=b.as_markup()
 )
 
 @router.callback_query(F.data == “pay_admin_contact”)
 async def cb_pay_admin_contact(call: types.CallbackQuery):
 await call.answer()
-admin_uname = await get_setting(“admin_contact_username”,””)
+admin_uname = await get_setting(“admin_contact_username”, “”)
 contact = f”@{admin_uname}” if admin_uname else “the admin”
 b = InlineKeyboardBuilder()
 b.row(InlineKeyboardButton(text=“🔙 Back”, callback_data=“menu_premium”))
@@ -534,8 +524,8 @@ txt = (
 “🤖 <b>AI Tools</b> - Generate, translate, or score promo messages\n”
 “📤 <b>Import/Export</b> - Backup or restore your campaigns\n”
 “💾 <b>Backup</b> - Download your session files\n”
-“💎 <b>Premium</b> - Unlimited slots, pay with Stars/Crypto/UPI\n\n”
-“📌 <b>Free limits</b> set by admin - upgrade Premium for unlimited”
+“💎 <b>Premium</b> - More slots, pay with Stars/Crypto/UPI\n\n”
+“📌 <b>Free limits</b> set by admin - upgrade Premium for more”
 )
 b = InlineKeyboardBuilder()
 b.row(InlineKeyboardButton(text=“🏠 Main Menu”, callback_data=“menu_main”))
@@ -604,7 +594,7 @@ await start_login(call.message, state, uid_override=call.from_user.id)
 async def cb_acc_session(call: types.CallbackQuery, state: FSMContext):
 await call.answer()
 from handlers.account import add_account_by_session
-await add_account_by_session(call.message, state)
+await add_account_by_session(call.message, state, uid_override=call.from_user.id)
 
 @router.callback_query(F.data == “acc_list”)
 async def cb_acc_list(call: types.CallbackQuery):
@@ -616,13 +606,13 @@ await show_accounts_inline(call)
 async def cb_acc_remove(call: types.CallbackQuery, state: FSMContext):
 await call.answer()
 from handlers.account import remove_account_cmd
-await remove_account_cmd(call.message, state)
+await remove_account_cmd(call.message, state, uid_override=call.from_user.id)
 
 @router.callback_query(F.data == “acc_backup”)
 async def cb_acc_backup(call: types.CallbackQuery):
 await call.answer()
 from handlers.session_backup import backup_sessions_cmd
-await backup_sessions_cmd(call.message)
+await backup_sessions_cmd(call.message, uid_override=call.from_user.id)
 
 @router.callback_query(F.data == “scraper_search”)
 async def cb_scraper_search(call: types.CallbackQuery, state: FSMContext):
