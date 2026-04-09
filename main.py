@@ -43,6 +43,7 @@ try:
     from handlers.admin_panel    import router as admin_panel_router
     from handlers.import_export  import router as import_export_router
     from handlers.session_backup import router as session_backup_router
+    from handlers.referral       import router as referral_router
     logger.info("All handlers imported successfully")
 except Exception as e:
     logger.critical(f"Failed to import handlers: {e}", exc_info=True)
@@ -58,6 +59,7 @@ dp.include_router(ai_router)
 dp.include_router(admin_panel_router)
 dp.include_router(import_export_router)
 dp.include_router(session_backup_router)
+dp.include_router(referral_router)
 logger.info("All routers registered")
 
 try:
@@ -278,4 +280,3 @@ if __name__ == "__main__":
     except Exception as e:
         logger.critical(f"Application failed to start: {e}", exc_info=True)
         sys.exit(1)
-
