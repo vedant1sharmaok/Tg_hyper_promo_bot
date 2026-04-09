@@ -11,7 +11,7 @@ from database import (
     get_setting, set_setting,
     add_force_join_channel, remove_force_join_channel, get_force_join_channels,
     welcome_media_col, get_premium_limits, get_payment_maintenance,
-    get_premium_plans, set_premium_plans,
+    get_premium_plans, set_premium_plans, db_count, get_all_dbs,
 )
 from config import ADMINS
 
@@ -83,6 +83,10 @@ class AdminStates(StatesGroup):
     plan_add           = State()
     plan_edit          = State()
     find_user          = State()
+    ai_config_val      = State()
+    referral_val       = State()
+    splash_media       = State()
+    plan_desc          = State()
 
 # ── /panel ────────────────────────────────────────────────────────────────────
 
@@ -694,8 +698,9 @@ async def cb_payment(call: types.CallbackQuery):
         InlineKeyboardButton(text="📅 Premium Days",   callback_data="adm_pay_days"),
     )
     b.row(InlineKeyboardButton(text="💎 Manage Plans", callback_data="adm_plans"))
+    b.row(InlineKeyboardButton(text="Maintenance per Method", callback_data="adm_pay_maintenance"))
     b.row(
-        InlineKeyboardButton(text="🔙 Admin Panel", callback_data="adm_back"),
+        InlineKeyboardButton(text="Back to Admin", callback_data="adm_back"),
         InlineKeyboardButton(text="🏠 Main Menu",   callback_data="menu_main"),
     )
     txt = (
@@ -771,14 +776,15 @@ async def cb_plan_add(call: types.CallbackQuery, state: FSMContext):
     await state.set_state(AdminStates.plan_add)
     await call.message.answer(
         "➕ <b>Add New Premium Plan</b>\n\n"
-        "Send plan details in this format (one per line):\n"
+        "Send plan details (one per line):\n"
         "<code>name: Basic Premium</code>\n"
+        "<code>description: Unlimited accounts & campaigns</code>\n"
         "<code>stars: 500</code>\n"
+        "<code>inr: 199</code>\n"
+        "<code>usd: 3</code>\n"
         "<code>days: 30</code>\n"
         "<code>accounts: 0</code>  (0 = unlimited)\n"
-        "<code>campaigns: 0</code>  (0 = unlimited)\n\n"
-        "Example:\n"
-        "<code>name: Basic\nstars: 299\ndays: 30\naccounts: 5\ncampaigns: 3</code>"
+        "<code>campaigns: 0</code>  (0 = unlimited)"
     )
 
 @router.message(AdminStates.plan_add)
@@ -794,12 +800,15 @@ async def step_plan_add(msg: types.Message, state: FSMContext):
         await msg.answer("❌ Must include at least <b>name</b> and <b>stars</b>."); return
     try:
         plan = {
-            "id":        re.sub(r"[^a-z0-9_]", "_", data["name"].lower())[:20] + "_" + uuid.uuid4().hex[:4],
-            "name":      data["name"],
-            "stars":     int(data["stars"]),
-            "days":      int(data.get("days", 30)),
-            "accounts":  int(data.get("accounts", 0)),
-            "campaigns": int(data.get("campaigns", 0)),
+            "id":          re.sub(r"[^a-z0-9_]", "_", data["name"].lower())[:20] + "_" + uuid.uuid4().hex[:4],
+            "name":        data["name"],
+            "description": data.get("description", ""),
+            "stars":       int(data["stars"]),
+            "inr":         int(data.get("inr", 0)),
+            "usd":         int(data.get("usd", 0)),
+            "days":        int(data.get("days", 30)),
+            "accounts":    int(data.get("accounts", 0)),
+            "campaigns":   int(data.get("campaigns", 0)),
         }
     except (ValueError, KeyError) as e:
         await msg.answer(f"❌ Parse error: {e}"); return
@@ -865,11 +874,14 @@ async def step_plan_edit(msg: types.Message, state: FSMContext):
             data[k.strip().lower()] = v.strip()
 
     plan = plans[idx]
-    if data.get("name"):      plan["name"]      = data["name"]
-    if data.get("stars"):     plan["stars"]     = int(data["stars"])
-    if data.get("days"):      plan["days"]      = int(data["days"])
-    if "accounts"  in data:   plan["accounts"]  = int(data["accounts"])
-    if "campaigns" in data:   plan["campaigns"] = int(data["campaigns"])
+    if data.get("name"):        plan["name"]        = data["name"]
+    if data.get("description"): plan["description"] = data["description"]
+    if data.get("stars"):       plan["stars"]       = int(data["stars"])
+    if data.get("inr"):         plan["inr"]         = int(data["inr"])
+    if data.get("usd"):         plan["usd"]         = int(data["usd"])
+    if data.get("days"):        plan["days"]        = int(data["days"])
+    if "accounts"  in data:     plan["accounts"]    = int(data["accounts"])
+    if "campaigns" in data:     plan["campaigns"]   = int(data["campaigns"])
     plans[idx] = plan
     await set_premium_plans(plans)
     await msg.answer(f"✅ Plan <b>{plan['name']}</b> updated!", reply_markup=_back("adm_plans", "🔙 Plans"))
@@ -1045,4 +1057,308 @@ async def cmd_stats(msg: types.Message):
     await msg.answer(
         f"📊 <b>Stats</b>\n👤 {total_u} users ({prem_u} premium)\n📣 {camps} campaigns\n🔐 {accs} accounts",
         reply_markup=_back()
+    )
+
+# ── Splash Page Media ─────────────────────────────────────────────────────────
+
+@router.callback_query(F.data == "adm_splash_media")
+async def cb_splash_media(call: types.CallbackQuery):
+    if not is_admin(call.from_user.id): return
+    await call.answer()
+    doc = await welcome_media_col.find_one({"type": "splash"})
+    cur = _media_type_label(doc)
+    splash_url = await get_setting("splash_redirect_url", "")
+    cap        = await get_setting("splash_caption", "")
+    b = InlineKeyboardBuilder()
+    b.row(
+        InlineKeyboardButton(text="Set Media",       callback_data="adm_splash_set"),
+        InlineKeyboardButton(text="Set Caption",     callback_data="adm_splash_caption"),
+    )
+    b.row(
+        InlineKeyboardButton(text="Set Redirect URL", callback_data="adm_splash_url"),
+        InlineKeyboardButton(text="Remove",           callback_data="adm_splash_clear"),
+    )
+    b.row(InlineKeyboardButton(text="Back to Admin", callback_data="adm_back"),
+          InlineKeyboardButton(text="Main Menu",     callback_data="menu_main"))
+    txt = (
+        "Splash Page (shown after /start)\n\n"
+        f"Media: {cur}\n"
+        f"Redirect URL: {splash_url or 'None'}\n"
+        f"Caption: {cap[:60] if cap else 'None'}"
+    )
+    try: await call.message.edit_text(txt, reply_markup=b.as_markup())
+    except Exception: await call.message.answer(txt, reply_markup=b.as_markup())
+
+@router.callback_query(F.data == "adm_splash_set")
+async def cb_splash_set(call: types.CallbackQuery, state: FSMContext):
+    if not is_admin(call.from_user.id): return
+    await call.answer()
+    await state.update_data(wm_target="splash")
+    await state.set_state(AdminStates.splash_media)
+    await call.message.answer("Send photo/video for the splash page (with optional caption):")
+
+@router.callback_query(F.data == "adm_splash_caption")
+async def cb_splash_caption(call: types.CallbackQuery, state: FSMContext):
+    if not is_admin(call.from_user.id): return
+    await call.answer()
+    await state.update_data(wm_target="splash_caption_only")
+    await state.set_state(AdminStates.splash_media)
+    await call.message.answer("Send the splash page text (HTML supported):")
+
+@router.callback_query(F.data == "adm_splash_url")
+async def cb_splash_url(call: types.CallbackQuery, state: FSMContext):
+    if not is_admin(call.from_user.id): return
+    await call.answer()
+    await state.update_data(wm_target="splash_url")
+    await state.set_state(AdminStates.splash_media)
+    await call.message.answer("Send the redirect URL for the splash page Continue button:")
+
+@router.message(AdminStates.splash_media)
+async def step_splash_media(msg: types.Message, state: FSMContext):
+    data   = await state.get_data()
+    target = data.get("wm_target", "splash")
+
+    if target == "splash_caption_only":
+        if not msg.text:
+            await msg.answer("Please send text."); return
+        existing = await welcome_media_col.find_one({"type": "splash"}) or {}
+        existing.update({"type": "splash", "caption": msg.text})
+        if "media_type" not in existing:
+            existing["media_type"] = "text"; existing["file_id"] = None
+        await welcome_media_col.replace_one({"type": "splash"}, existing, upsert=True)
+        await msg.answer("Splash caption updated!", reply_markup=_back())
+        await state.clear(); return
+
+    if target == "splash_url":
+        if not msg.text:
+            await msg.answer("Please send a URL."); return
+        await set_setting("splash_redirect_url", msg.text.strip())
+        await msg.answer(f"Redirect URL set: {msg.text.strip()}", reply_markup=_back())
+        await state.clear(); return
+
+    # Media
+    doc = {"type": "splash", "caption": msg.caption or ""}
+    if msg.photo:
+        doc.update({"media_type": "photo",    "file_id": msg.photo[-1].file_id})
+    elif msg.video:
+        doc.update({"media_type": "video",    "file_id": msg.video.file_id})
+    elif msg.text:
+        doc.update({"media_type": "text",     "file_id": None, "caption": msg.text})
+    elif msg.document:
+        doc.update({"media_type": "document", "file_id": msg.document.file_id})
+    else:
+        await msg.answer("Unsupported. Send photo, video, or text."); await state.clear(); return
+
+    await welcome_media_col.replace_one({"type": "splash"}, doc, upsert=True)
+    await msg.answer(f"Splash media set! Type: {doc['media_type']}", reply_markup=_back())
+    await state.clear()
+
+@router.callback_query(F.data == "adm_splash_clear")
+async def cb_splash_clear(call: types.CallbackQuery):
+    if not is_admin(call.from_user.id): return
+    await welcome_media_col.delete_one({"type": "splash"})
+    await set_setting("splash_redirect_url", "")
+    await call.answer("Splash page cleared.")
+    await cb_splash_media(call)
+
+# ── AI Config ─────────────────────────────────────────────────────────────────
+
+@router.callback_query(F.data == "adm_ai_config")
+async def cb_ai_config(call: types.CallbackQuery):
+    if not is_admin(call.from_user.id): return
+    await call.answer()
+    api_key = await get_setting("openrouter_api_key", "")
+    model   = await get_setting("openrouter_model",   "openai/gpt-3.5-turbo")
+    masked  = (api_key[:8] + "****") if len(api_key) > 8 else ("Not set" if not api_key else "Set")
+    b = InlineKeyboardBuilder()
+    b.row(
+        InlineKeyboardButton(text="Set API Key", callback_data="adm_ai_set_key"),
+        InlineKeyboardButton(text="Set Model",   callback_data="adm_ai_set_model"),
+    )
+    b.row(InlineKeyboardButton(text="Back to Admin", callback_data="adm_back"),
+          InlineKeyboardButton(text="Main Menu",     callback_data="menu_main"))
+    txt = (
+        "AI Config (OpenRouter)\n\n"
+        f"API Key: {masked}\n"
+        f"Model: {model}\n\n"
+        "Popular models:\n"
+        "openai/gpt-3.5-turbo\n"
+        "openai/gpt-4o\n"
+        "anthropic/claude-3-haiku\n"
+        "google/gemini-flash-1.5"
+    )
+    try: await call.message.edit_text(txt, reply_markup=b.as_markup())
+    except Exception: await call.message.answer(txt, reply_markup=b.as_markup())
+
+@router.callback_query(F.data.startswith("adm_ai_set_"))
+async def cb_ai_set(call: types.CallbackQuery, state: FSMContext):
+    if not is_admin(call.from_user.id): return
+    await call.answer()
+    key = "openrouter_api_key" if "key" in call.data else "openrouter_model"
+    prompt = "Send your OpenRouter API key:" if "key" in call.data else "Send the model name (e.g. openai/gpt-4o):"
+    await state.set_state(AdminStates.ai_config_val)
+    await state.update_data(ai_config_key=key)
+    await call.message.answer(prompt)
+
+@router.message(AdminStates.ai_config_val)
+async def step_ai_config(msg: types.Message, state: FSMContext):
+    data = await state.get_data()
+    await set_setting(data["ai_config_key"], msg.text.strip())
+    await msg.answer("AI config updated!", reply_markup=_back("adm_ai_config", "Back to AI Config"))
+    await state.clear()
+
+# ── Referral Config ───────────────────────────────────────────────────────────
+
+@router.callback_query(F.data == "adm_referral_config")
+async def cb_referral_config(call: types.CallbackQuery):
+    if not is_admin(call.from_user.id): return
+    await call.answer()
+    from database import get_referral_settings
+    s = await get_referral_settings()
+    b = InlineKeyboardBuilder()
+    b.row(
+        InlineKeyboardButton(
+            text=("Disable System" if s["enabled"] else "Enable System"),
+            callback_data="adm_ref_toggle_system"
+        )
+    )
+    b.row(
+        InlineKeyboardButton(text="Points per Referral", callback_data="adm_ref_set_pts"),
+        InlineKeyboardButton(text="Redeem Cost (pts)",   callback_data="adm_ref_set_cost"),
+    )
+    b.row(
+        InlineKeyboardButton(text="Redeem Days",         callback_data="adm_ref_set_days"),
+        InlineKeyboardButton(
+            text=("Disable Redemption" if s["redeem_enabled"] else "Enable Redemption"),
+            callback_data="adm_ref_toggle_redeem"
+        ),
+    )
+    b.row(InlineKeyboardButton(text="Back to Admin", callback_data="adm_back"),
+          InlineKeyboardButton(text="Main Menu",     callback_data="menu_main"))
+    txt = (
+        "Referral System Config\n\n"
+        f"System: {'Enabled' if s['enabled'] else 'Disabled'}\n"
+        f"Points per referral: {s['points_per_ref']}\n"
+        f"Redemption: {'Enabled' if s['redeem_enabled'] else 'Disabled'}\n"
+        f"Redeem cost: {s['redeem_points']} pts\n"
+        f"Redeem days: {s['redeem_days']} days"
+    )
+    try: await call.message.edit_text(txt, reply_markup=b.as_markup())
+    except Exception: await call.message.answer(txt, reply_markup=b.as_markup())
+
+@router.callback_query(F.data == "adm_ref_toggle_system")
+async def cb_ref_toggle_system(call: types.CallbackQuery):
+    if not is_admin(call.from_user.id): return
+    cur = await get_setting("referral_enabled", True)
+    await set_setting("referral_enabled", not cur)
+    await call.answer("Updated!")
+    await cb_referral_config(call)
+
+@router.callback_query(F.data == "adm_ref_toggle_redeem")
+async def cb_ref_toggle_redeem(call: types.CallbackQuery):
+    if not is_admin(call.from_user.id): return
+    cur = await get_setting("referral_redeem_enabled", True)
+    await set_setting("referral_redeem_enabled", not cur)
+    await call.answer("Updated!")
+    await cb_referral_config(call)
+
+_REF_KEYS = {
+    "adm_ref_set_pts":  ("referral_points_per_ref", "Points awarded per referral (number):"),
+    "adm_ref_set_cost": ("referral_redeem_points",  "Points needed to redeem premium (number):"),
+    "adm_ref_set_days": ("referral_redeem_days",    "Days of premium given on redemption (number):"),
+}
+
+@router.callback_query(F.data.startswith("adm_ref_set_"))
+async def cb_ref_set(call: types.CallbackQuery, state: FSMContext):
+    if not is_admin(call.from_user.id): return
+    cfg = _REF_KEYS.get(call.data)
+    if not cfg: return
+    await call.answer()
+    await state.set_state(AdminStates.referral_val)
+    await state.update_data(ref_key=cfg[0])
+    await call.message.answer(cfg[1])
+
+@router.message(AdminStates.referral_val)
+async def step_ref_val(msg: types.Message, state: FSMContext):
+    try: val = int(msg.text.strip())
+    except ValueError: await msg.answer("Enter a number:"); return
+    data = await state.get_data()
+    await set_setting(data["ref_key"], val)
+    await msg.answer("Updated!", reply_markup=_back("adm_referral_config", "Back to Referral Config"))
+    await state.clear()
+
+# ── Per-method Payment Maintenance ────────────────────────────────────────────
+
+@router.callback_query(F.data == "adm_pay_maintenance")
+async def cb_pay_maintenance(call: types.CallbackQuery):
+    if not is_admin(call.from_user.id): return
+    await call.answer()
+    methods = ["stars", "upi", "crypto"]
+    b = InlineKeyboardBuilder()
+    for m in methods:
+        state_val = bool(await get_setting(f"payment_maintenance_{m}", False))
+        lbl = f"{'Disable' if state_val else 'Enable'} {m.upper()} maintenance"
+        b.row(InlineKeyboardButton(text=lbl, callback_data=f"adm_maint_{m}_toggle"))
+    b.row(InlineKeyboardButton(text="Back", callback_data="adm_payment"))
+    lines = []
+    for m in methods:
+        state_val = bool(await get_setting(f"payment_maintenance_{m}", False))
+        lines.append(f"{m.upper()}: {'Under Maintenance' if state_val else 'Active'}")
+    try: await call.message.edit_text("Per-Method Maintenance\n\n" + "\n".join(lines), reply_markup=b.as_markup())
+    except Exception: await call.message.answer("Per-Method Maintenance\n\n" + "\n".join(lines), reply_markup=b.as_markup())
+
+@router.callback_query(F.data.startswith("adm_maint_") and F.data.endswith("_toggle"))
+async def cb_method_maint_toggle(call: types.CallbackQuery):
+    if not is_admin(call.from_user.id): return
+    # Extract method from "adm_maint_XXXX_toggle"
+    method = call.data.replace("adm_maint_", "").replace("_toggle", "")
+    key    = f"payment_maintenance_{method}"
+    cur    = bool(await get_setting(key, False))
+    await set_setting(key, not cur)
+    await call.answer(f"{method.upper()} maintenance {'enabled' if not cur else 'disabled'}")
+    await cb_pay_maintenance(call)
+
+# ── DB Status ─────────────────────────────────────────────────────────────────
+
+@router.callback_query(F.data == "adm_db_status")
+async def cb_db_status(call: types.CallbackQuery):
+    if not is_admin(call.from_user.id): return
+    await call.answer()
+    count = db_count()
+    lines = [f"Connected DBs: {count}"]
+    for i, db_inst in enumerate(get_all_dbs()):
+        try:
+            await db_inst.command("ping")
+            status = "OK"
+        except Exception as e:
+            status = f"FAIL: {e}"
+        lines.append(f"DB {i+1}: {status}")
+    b = InlineKeyboardBuilder()
+    b.row(InlineKeyboardButton(text="Back to Admin", callback_data="adm_back"))
+    await call.message.answer("\n".join(lines), reply_markup=b.as_markup())
+
+# ── Plan Description Editing ──────────────────────────────────────────────────
+
+@router.callback_query(F.data.startswith("adm_plan_edit_"))
+async def cb_plan_edit_extended(call: types.CallbackQuery, state: FSMContext):
+    if not is_admin(call.from_user.id): return
+    plan_id = call.data.replace("adm_plan_edit_", "")
+    plans   = await get_premium_plans()
+    plan    = next((p for p in plans if p["id"] == plan_id), None)
+    if not plan:
+        await call.answer("Not found"); return
+    await call.answer()
+    await state.set_state(AdminStates.plan_edit)
+    await state.update_data(editing_plan_id=plan_id)
+    await call.message.answer(
+        f"Edit Plan: {plan['name']}\n\n"
+        f"Send updated values (any line you want to change):\n"
+        f"<code>name: {plan['name']}\n"
+        f"description: {plan.get('description','')}\n"
+        f"stars: {plan['stars']}\n"
+        f"inr: {plan.get('inr',0)}\n"
+        f"usd: {plan.get('usd',0)}\n"
+        f"days: {plan['days']}\n"
+        f"accounts: {plan['accounts']}\n"
+        f"campaigns: {plan['campaigns']}</code>"
     )
