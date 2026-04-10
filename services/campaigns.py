@@ -13,6 +13,10 @@ async def save_campaign(
     forwarded_msg_id: int | None = None,
     media_type: str | None = None,
     buttons: list | None = None,
+    auto_reply_message: str = "",
+    auto_reply_enabled: bool = False,
+    watermark_bot_username: str = "",
+    watermark_updates_channel: str = "",
 ):
     doc = {
         "owner_id":                  owner_id,
@@ -29,6 +33,10 @@ async def save_campaign(
         "forwarded_msg_id":          forwarded_msg_id,
         "media_type":                media_type,
         "buttons":                   buttons or [],
+        "auto_reply_message":        auto_reply_message,
+        "auto_reply_enabled":        auto_reply_enabled,
+        "watermark_bot_username":    watermark_bot_username,
+        "watermark_updates_channel": watermark_updates_channel,
         "status":                    "active",
         "created_at":                datetime.utcnow(),
     }
