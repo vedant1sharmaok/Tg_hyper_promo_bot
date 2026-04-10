@@ -43,7 +43,7 @@ def admin_panel_keyboard() -> InlineKeyboardMarkup:
         InlineKeyboardButton(text="🤖 Auto-Join Config",  callback_data="adm_autojoin"),
     )
     b.row(
-        InlineKeyboardButton(text="🖼️ Start Page Media", callback_data="adm_welcome_media"),
+        InlineKeyboardButton(text="🖼️ Pre-Dashboard",    callback_data="adm_predash_config"),
         InlineKeyboardButton(text="🏠 Main Page Media",   callback_data="adm_home_media"),
     )
     b.row(
@@ -61,6 +61,10 @@ def admin_panel_keyboard() -> InlineKeyboardMarkup:
     b.row(
         InlineKeyboardButton(text="📣 All Campaigns",     callback_data="adm_all_campaigns"),
         InlineKeyboardButton(text="🔐 All Accounts",      callback_data="adm_all_accounts"),
+    )
+    b.row(
+        InlineKeyboardButton(text="🚫 Ban User",          callback_data="adm_ban_user"),
+        InlineKeyboardButton(text="✅ Unban User",         callback_data="adm_unban_user"),
     )
     b.row(InlineKeyboardButton(text="🏠 Main Menu",       callback_data="menu_main"))
     return b.as_markup()
@@ -87,6 +91,10 @@ class AdminStates(StatesGroup):
     referral_val       = State()
     splash_media       = State()
     plan_desc          = State()
+    ban_uid            = State()
+    unban_uid          = State()
+    splash_link_val    = State()
+    predash_media      = State()
 
 # ── /panel ────────────────────────────────────────────────────────────────────
 
@@ -678,68 +686,6 @@ async def cb_maint_toggle(call: types.CallbackQuery):
     await call.answer(f"✅ Maintenance {state_txt}", show_alert=True)
     await cb_maintenance(call)
 
-# ── Payment Config ────────────────────────────────────────────────────────────
-
-@router.callback_query(F.data == "adm_payment")
-async def cb_payment(call: types.CallbackQuery):
-    if not is_admin(call.from_user.id): return
-    await call.answer()
-    crypto = await get_setting("crypto_address", "Not set")
-    upi    = await get_setting("upi_id", "Not set")
-    stars  = await get_setting("stars_price", 500)
-    days   = await get_setting("premium_days", 30)
-    b = InlineKeyboardBuilder()
-    b.row(
-        InlineKeyboardButton(text="🪙 Crypto Address", callback_data="adm_pay_crypto"),
-        InlineKeyboardButton(text="📱 UPI ID",         callback_data="adm_pay_upi"),
-    )
-    b.row(
-        InlineKeyboardButton(text="⭐ Stars Price",    callback_data="adm_pay_stars"),
-        InlineKeyboardButton(text="📅 Premium Days",   callback_data="adm_pay_days"),
-    )
-    b.row(InlineKeyboardButton(text="💎 Manage Plans", callback_data="adm_plans"))
-    b.row(InlineKeyboardButton(text="Maintenance per Method", callback_data="adm_pay_maintenance"))
-    b.row(
-        InlineKeyboardButton(text="Back to Admin", callback_data="adm_back"),
-        InlineKeyboardButton(text="🏠 Main Menu",   callback_data="menu_main"),
-    )
-    txt = (
-        f"💰 <b>Payment Configuration</b>\n\n"
-        f"🪙 Crypto: <code>{crypto}</code>\n"
-        f"📱 UPI: <code>{upi}</code>\n"
-        f"⭐ Stars Price: <code>{stars}</code>\n"
-        f"📅 Premium Days: <code>{days}</code>"
-    )
-    try: await call.message.edit_text(txt, reply_markup=b.as_markup())
-    except Exception: await call.message.answer(txt, reply_markup=b.as_markup())
-
-_PAY_KEYS = {
-    "adm_pay_crypto": ("crypto_address", "🪙 New crypto wallet address:"),
-    "adm_pay_upi":    ("upi_id",         "📱 New UPI ID:"),
-    "adm_pay_stars":  ("stars_price",    "⭐ New Stars price (number):"),
-    "adm_pay_days":   ("premium_days",   "📅 New premium duration in days:"),
-}
-
-@router.callback_query(F.data.startswith("adm_pay_"))
-async def cb_pay_config(call: types.CallbackQuery, state: FSMContext):
-    if not is_admin(call.from_user.id): return
-    cfg = _PAY_KEYS.get(call.data)
-    if not cfg: return
-    await call.answer()
-    await state.set_state(AdminStates.pay_val)
-    await state.update_data(pay_key=cfg[0], pay_numeric=call.data in ("adm_pay_stars", "adm_pay_days"))
-    await call.message.answer(cfg[1])
-
-@router.message(AdminStates.pay_val)
-async def step_pay_val(msg: types.Message, state: FSMContext):
-    data = await state.get_data()
-    val  = msg.text.strip()
-    if data.get("pay_numeric"):
-        try: val = int(val)
-        except ValueError: await msg.answer("❌ Must be a number:"); return
-    await set_setting(data["pay_key"], val)
-    await msg.answer(f"✅ Updated <b>{data['pay_key']}</b> = <code>{val}</code>", reply_markup=_back())
-    await state.clear()
 
 # ── Premium Plans Management ───────────────────────────────────────────────────
 
@@ -957,18 +903,31 @@ async def step_limit(msg: types.Message, state: FSMContext):
 async def cb_settings(call: types.CallbackQuery):
     if not is_admin(call.from_user.id): return
     await call.answer()
-    bot_u   = await get_setting("bot_username", "falcronadsbot")
-    contact = await get_setting("admin_contact_username", "")
+    bot_u      = await get_setting("bot_username", "")
+    contact    = await get_setting("admin_contact_username", "")
+    wm_bot     = await get_setting("watermark_bot_username", "")
+    wm_updates = await get_setting("watermark_updates_channel", "")
     b = InlineKeyboardBuilder()
     b.row(
-        InlineKeyboardButton(text="🤖 Bot Username",  callback_data="adm_set_botuser"),
-        InlineKeyboardButton(text="📞 Admin Contact", callback_data="adm_set_contact"),
+        InlineKeyboardButton(text="🤖 Bot Username",      callback_data="adm_set_botuser"),
+        InlineKeyboardButton(text="📞 Admin Contact",     callback_data="adm_set_contact"),
+    )
+    b.row(
+        InlineKeyboardButton(text="🔖 Watermark Bot",     callback_data="adm_set_wm_bot"),
+        InlineKeyboardButton(text="📢 Watermark Channel", callback_data="adm_set_wm_updates"),
     )
     b.row(
         InlineKeyboardButton(text="🔙 Admin Panel", callback_data="adm_back"),
         InlineKeyboardButton(text="🏠 Main Menu",   callback_data="menu_main"),
     )
-    txt = f"⚙️ <b>Bot Settings</b>\n\n🤖 Bot Username: @{bot_u}\n📞 Admin Contact: @{contact or 'not set'}"
+    txt = (
+        f"⚙️ <b>Bot Settings</b>\n\n"
+        f"🤖 Bot Username: @{bot_u or 'not set'}\n"
+        f"📞 Admin Contact: @{contact or 'not set'}\n\n"
+        f"<b>Watermark</b> (added to account bio during campaigns):\n"
+        f"🔖 Bot tag: @{wm_bot or 'not set'}\n"
+        f"📢 Updates channel: @{wm_updates or 'not set'}"
+    )
     try: await call.message.edit_text(txt, reply_markup=b.as_markup())
     except Exception: await call.message.answer(txt, reply_markup=b.as_markup())
 
@@ -977,8 +936,10 @@ async def cb_set_something(call: types.CallbackQuery, state: FSMContext):
     if not is_admin(call.from_user.id): return
     await call.answer()
     key_map = {
-        "adm_set_botuser": ("bot_username",           "🤖 New bot username (without @):"),
-        "adm_set_contact": ("admin_contact_username", "📞 New admin contact username (without @):"),
+        "adm_set_botuser":    ("bot_username",              "🤖 New bot username (without @):"),
+        "adm_set_contact":    ("admin_contact_username",    "📞 New admin contact username (without @):"),
+        "adm_set_wm_bot":     ("watermark_bot_username",    "🔖 Bot username to watermark into account bio (without @):\nThis will be added to the bio of every account during campaigns."),
+        "adm_set_wm_updates": ("watermark_updates_channel", "📢 Updates channel username to watermark into account bio (without @):\nThis will be added alongside the bot tag."),
     }
     cfg = key_map.get(call.data)
     if not cfg: return
@@ -989,8 +950,9 @@ async def cb_set_something(call: types.CallbackQuery, state: FSMContext):
 @router.message(AdminStates.setting_val)
 async def step_setting_val(msg: types.Message, state: FSMContext):
     data = await state.get_data()
-    await set_setting(data["setting_key"], msg.text.strip())
-    await msg.answer("✅ Updated!", reply_markup=_back())
+    val  = msg.text.strip().lstrip("@")
+    await set_setting(data["setting_key"], val)
+    await msg.answer(f"✅ Updated! Value: <code>{val}</code>", reply_markup=_back("adm_settings", "🔙 Bot Settings"))
     await state.clear()
 
 # ── System Logs ───────────────────────────────────────────────────────────────
@@ -1362,3 +1324,423 @@ async def cb_plan_edit_extended(call: types.CallbackQuery, state: FSMContext):
         f"accounts: {plan['accounts']}\n"
         f"campaigns: {plan['campaigns']}</code>"
     )
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# ITEM 10 — Ban / Unban Users
+# ═══════════════════════════════════════════════════════════════════════════════
+
+@router.callback_query(F.data == "adm_ban_user")
+async def cb_ban_user_start(call: types.CallbackQuery, state: FSMContext):
+    if not is_admin(call.from_user.id): return
+    await call.answer()
+    await state.set_state(AdminStates.ban_uid)
+    b = InlineKeyboardBuilder()
+    b.row(InlineKeyboardButton(text="🔙 Admin Panel", callback_data="adm_back"))
+    await call.message.answer(
+        "🚫 <b>Ban User</b>\n\nSend the Telegram user ID or @username to ban:",
+        reply_markup=b.as_markup()
+    )
+
+@router.message(AdminStates.ban_uid)
+async def step_ban_uid(msg: types.Message, state: FSMContext):
+    if not is_admin(msg.from_user.id): await state.clear(); return
+    query = msg.text.strip().lstrip("@")
+    try:
+        user = await users_col.find_one({"telegram_id": int(query)})
+    except ValueError:
+        user = await users_col.find_one({"username": query})
+
+    if not user:
+        await msg.answer("❌ User not found. Try again or /panel to cancel.")
+        await state.clear(); return
+
+    uid = user["telegram_id"]
+    if uid in ADMINS:
+        await msg.answer("❌ Cannot ban an admin.")
+        await state.clear(); return
+
+    await users_col.update_one({"telegram_id": uid}, {"$set": {"is_banned": True}})
+
+    # Try to notify the user
+    try:
+        await msg.bot.send_message(uid, "🚫 You have been banned from using this bot.")
+    except Exception:
+        pass
+
+    b = InlineKeyboardBuilder()
+    b.row(InlineKeyboardButton(text="🔙 Admin Panel", callback_data="adm_back"))
+    await msg.answer(
+        f"✅ <b>User Banned</b>\n\n"
+        f"ID: <code>{uid}</code>\n"
+        f"Username: @{user.get('username','?')}\n"
+        f"Name: {user.get('first_name','?')}",
+        reply_markup=b.as_markup()
+    )
+    await state.clear()
+
+
+@router.callback_query(F.data == "adm_unban_user")
+async def cb_unban_user_start(call: types.CallbackQuery, state: FSMContext):
+    if not is_admin(call.from_user.id): return
+    await call.answer()
+    await state.set_state(AdminStates.unban_uid)
+    b = InlineKeyboardBuilder()
+    b.row(InlineKeyboardButton(text="🔙 Admin Panel", callback_data="adm_back"))
+    await call.message.answer(
+        "✅ <b>Unban User</b>\n\nSend the Telegram user ID or @username to unban:",
+        reply_markup=b.as_markup()
+    )
+
+@router.message(AdminStates.unban_uid)
+async def step_unban_uid(msg: types.Message, state: FSMContext):
+    if not is_admin(msg.from_user.id): await state.clear(); return
+    query = msg.text.strip().lstrip("@")
+    try:
+        user = await users_col.find_one({"telegram_id": int(query)})
+    except ValueError:
+        user = await users_col.find_one({"username": query})
+
+    if not user:
+        await msg.answer("❌ User not found.")
+        await state.clear(); return
+
+    uid = user["telegram_id"]
+    await users_col.update_one({"telegram_id": uid}, {"$set": {"is_banned": False}})
+
+    try:
+        await msg.bot.send_message(uid, "✅ You have been unbanned. You can use the bot again.")
+    except Exception:
+        pass
+
+    b = InlineKeyboardBuilder()
+    b.row(InlineKeyboardButton(text="🔙 Admin Panel", callback_data="adm_back"))
+    await msg.answer(
+        f"✅ <b>User Unbanned</b>\n\n"
+        f"ID: <code>{uid}</code>\n"
+        f"Username: @{user.get('username','?')}",
+        reply_markup=b.as_markup()
+    )
+    await state.clear()
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# ITEM 3 — Pre-Dashboard (Splash) Full Config Panel
+# Configure: media, caption, Dashboard button, Updates, Support,
+#            How to Use, owner/powered-by link, 2 extra links
+# ═══════════════════════════════════════════════════════════════════════════════
+
+@router.callback_query(F.data == "adm_predash_config")
+async def cb_predash_config(call: types.CallbackQuery):
+    if not is_admin(call.from_user.id): return
+    await call.answer()
+
+    doc        = await welcome_media_col.find_one({"type": "splash"})
+    cur_media  = _media_type_label(doc)
+    cap        = await get_setting("splash_caption", "")
+    updates    = await get_setting("splash_updates_url", "")
+    support    = await get_setting("splash_support_url", "")
+    howto      = await get_setting("splash_howto_url", "")
+    owner_url  = await get_setting("splash_owner_url", "")
+    owner_lbl  = await get_setting("splash_owner_label", "")
+    extra1_url = await get_setting("splash_extra1_url", "")
+    extra1_lbl = await get_setting("splash_extra1_label", "")
+    extra2_url = await get_setting("splash_extra2_url", "")
+    extra2_lbl = await get_setting("splash_extra2_label", "")
+
+    b = InlineKeyboardBuilder()
+    b.row(
+        InlineKeyboardButton(text="🖼️ Set Media",       callback_data="adm_predash_media"),
+        InlineKeyboardButton(text="✏️ Set Caption",     callback_data="adm_predash_caption"),
+    )
+    b.row(
+        InlineKeyboardButton(text="📢 Updates URL",     callback_data="adm_predash_updates"),
+        InlineKeyboardButton(text="🆘 Support URL",     callback_data="adm_predash_support"),
+    )
+    b.row(
+        InlineKeyboardButton(text="📖 How to Use URL",  callback_data="adm_predash_howto"),
+        InlineKeyboardButton(text="⚡ Owner/Powered By", callback_data="adm_predash_owner"),
+    )
+    b.row(
+        InlineKeyboardButton(text="🔗 Extra Link 1",    callback_data="adm_predash_extra1"),
+        InlineKeyboardButton(text="🔗 Extra Link 2",    callback_data="adm_predash_extra2"),
+    )
+    b.row(InlineKeyboardButton(text="🗑️ Clear All",     callback_data="adm_predash_clear"))
+    b.row(
+        InlineKeyboardButton(text="🔙 Admin Panel",     callback_data="adm_back"),
+        InlineKeyboardButton(text="🏠 Main Menu",        callback_data="menu_main"),
+    )
+
+    def _sh(v, n=30): return (v[:n] + "…") if v and len(v) > n else (v or "❌ not set")
+
+    txt = (
+        "🖼️ <b>Pre-Dashboard Page Config</b>\n"
+        "<i>Shown to users right after /start</i>\n\n"
+        f"Media: <b>{cur_media}</b>\n"
+        f"Caption: {_sh(cap, 50)}\n\n"
+        f"📢 Updates URL: {_sh(updates)}\n"
+        f"🆘 Support URL: {_sh(support)}\n"
+        f"📖 How to Use: {_sh(howto)}\n"
+        f"⚡ Owner label: {_sh(owner_lbl)} | URL: {_sh(owner_url)}\n"
+        f"🔗 Extra 1: {_sh(extra1_lbl)} → {_sh(extra1_url)}\n"
+        f"🔗 Extra 2: {_sh(extra2_lbl)} → {_sh(extra2_url)}"
+    )
+    try: await call.message.edit_text(txt, reply_markup=b.as_markup())
+    except Exception: await call.message.answer(txt, reply_markup=b.as_markup())
+
+
+_PREDASH_LINK_KEYS = {
+    "adm_predash_updates":  ("splash_updates_url",   None,                 "📢 Send the Updates channel URL (e.g. https://t.me/mychan):"),
+    "adm_predash_support":  ("splash_support_url",   None,                 "🆘 Send the Support URL (e.g. https://t.me/mysupport):"),
+    "adm_predash_howto":    ("splash_howto_url",      None,                "📖 Send the How-to-Use URL:"),
+    "adm_predash_owner":    ("splash_owner_url",      "splash_owner_label","⚡ Send owner URL then label on next line (or just URL):\nExample:\nhttps://t.me/owner\nMy Name"),
+    "adm_predash_extra1":   ("splash_extra1_url",     "splash_extra1_label","🔗 Send Extra Link 1 — URL then label on next line:\nhttps://example.com\nButton Text"),
+    "adm_predash_extra2":   ("splash_extra2_url",     "splash_extra2_label","🔗 Send Extra Link 2 — URL then label on next line:\nhttps://example.com\nButton Text"),
+}
+
+@router.callback_query(F.data.in_({
+    "adm_predash_updates", "adm_predash_support", "adm_predash_howto",
+    "adm_predash_owner", "adm_predash_extra1", "adm_predash_extra2",
+}))
+async def cb_predash_link_set(call: types.CallbackQuery, state: FSMContext):
+    if not is_admin(call.from_user.id): return
+    await call.answer()
+    cfg = _PREDASH_LINK_KEYS[call.data]
+    await state.set_state(AdminStates.splash_link_val)
+    await state.update_data(predash_url_key=cfg[0], predash_label_key=cfg[1])
+    await call.message.answer(cfg[2])
+
+@router.message(AdminStates.splash_link_val)
+async def step_predash_link(msg: types.Message, state: FSMContext):
+    data      = await state.get_data()
+    url_key   = data.get("predash_url_key")
+    label_key = data.get("predash_label_key")
+    lines = [l.strip() for l in msg.text.strip().splitlines() if l.strip()]
+    url   = lines[0] if lines else ""
+    label = lines[1] if len(lines) > 1 else ""
+
+    await set_setting(url_key, url)
+    if label_key:
+        await set_setting(label_key, label)
+
+    await msg.answer(
+        f"✅ Saved!\nURL: <code>{url}</code>" + (f"\nLabel: {label}" if label else ""),
+        reply_markup=_back("adm_predash_config", "🔙 Pre-Dashboard Config")
+    )
+    await state.clear()
+
+
+@router.callback_query(F.data == "adm_predash_caption")
+async def cb_predash_caption(call: types.CallbackQuery, state: FSMContext):
+    if not is_admin(call.from_user.id): return
+    await call.answer()
+    await state.set_state(AdminStates.predash_media)
+    await state.update_data(predash_target="caption_only")
+    await call.message.answer(
+        "✏️ <b>Set Pre-Dashboard Caption</b>\n\n"
+        "Send the text to show on the pre-dashboard page.\n"
+        "HTML supported: <b>bold</b>, <i>italic</i>, <code>code</code>"
+    )
+
+@router.callback_query(F.data == "adm_predash_media")
+async def cb_predash_media_set(call: types.CallbackQuery, state: FSMContext):
+    if not is_admin(call.from_user.id): return
+    await call.answer()
+    await state.set_state(AdminStates.predash_media)
+    await state.update_data(predash_target="media")
+    await call.message.answer(
+        "🖼️ <b>Set Pre-Dashboard Media</b>\n\n"
+        "Send a <b>photo</b> or <b>video</b> with optional caption.\n"
+        "This is shown right after /start."
+    )
+
+@router.message(AdminStates.predash_media)
+async def step_predash_media(msg: types.Message, state: FSMContext):
+    data   = await state.get_data()
+    target = data.get("predash_target", "media")
+
+    if target == "caption_only":
+        if not msg.text:
+            await msg.answer("⚠️ Please send text."); return
+        existing = await welcome_media_col.find_one({"type": "splash"}) or {}
+        existing.update({"type": "splash", "caption": msg.text})
+        if "media_type" not in existing:
+            existing["media_type"] = "text"; existing["file_id"] = None
+        await welcome_media_col.replace_one({"type": "splash"}, existing, upsert=True)
+        await set_setting("splash_caption", msg.text)
+        await msg.answer("✅ Pre-dashboard caption updated!", reply_markup=_back("adm_predash_config", "🔙 Pre-Dashboard"))
+        await state.clear(); return
+
+    # Media
+    doc = {"type": "splash", "caption": msg.caption or ""}
+    if msg.photo:
+        doc.update({"media_type": "photo", "file_id": msg.photo[-1].file_id})
+    elif msg.video:
+        doc.update({"media_type": "video", "file_id": msg.video.file_id})
+    elif msg.text:
+        doc.update({"media_type": "text",  "file_id": None, "caption": msg.text})
+    elif msg.document:
+        doc.update({"media_type": "document", "file_id": msg.document.file_id})
+    else:
+        await msg.answer("⚠️ Send photo, video, or text."); await state.clear(); return
+
+    await welcome_media_col.replace_one({"type": "splash"}, doc, upsert=True)
+    if doc.get("caption"):
+        await set_setting("splash_caption", doc["caption"])
+    await msg.answer(
+        f"✅ Pre-dashboard media set! Type: <b>{doc['media_type']}</b>",
+        reply_markup=_back("adm_predash_config", "🔙 Pre-Dashboard")
+    )
+    await state.clear()
+
+@router.callback_query(F.data == "adm_predash_clear")
+async def cb_predash_clear(call: types.CallbackQuery):
+    if not is_admin(call.from_user.id): return
+    await welcome_media_col.delete_one({"type": "splash"})
+    for key in [
+        "splash_caption", "splash_updates_url", "splash_support_url",
+        "splash_howto_url", "splash_owner_url", "splash_owner_label",
+        "splash_extra1_url", "splash_extra1_label",
+        "splash_extra2_url", "splash_extra2_label",
+    ]:
+        await set_setting(key, "")
+    await call.answer("✅ Pre-dashboard cleared.")
+    await cb_predash_config(call)
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# ITEM 9 — Payment: separate per-method maintenance + auto-pay settings
+# ═══════════════════════════════════════════════════════════════════════════════
+
+@router.callback_query(F.data == "adm_payment")
+async def cb_payment(call: types.CallbackQuery):
+    if not is_admin(call.from_user.id): return
+    await call.answer()
+    crypto = await get_setting("crypto_address", "Not set")
+    upi    = await get_setting("upi_id", "Not set")
+    stars  = await get_setting("stars_price", 500)
+    days   = await get_setting("premium_days", 30)
+
+    stars_maint  = bool(await get_setting("payment_maintenance_stars",  False))
+    upi_maint    = bool(await get_setting("payment_maintenance_upi",    False))
+    crypto_maint = bool(await get_setting("payment_maintenance_crypto", False))
+
+    upi_auto    = bool(await get_setting("upi_auto_activate",    False))
+    crypto_auto = bool(await get_setting("crypto_auto_activate", False))
+
+    def _m(v): return "🔴 Maintenance" if v else "🟢 Active"
+    def _a(v): return "✅ Auto ON"     if v else "❌ Manual"
+
+    b = InlineKeyboardBuilder()
+    b.row(
+        InlineKeyboardButton(text="🪙 Crypto Address", callback_data="adm_pay_crypto"),
+        InlineKeyboardButton(text="📱 UPI ID",         callback_data="adm_pay_upi"),
+    )
+    b.row(
+        InlineKeyboardButton(text="⭐ Stars Price",    callback_data="adm_pay_stars"),
+        InlineKeyboardButton(text="📅 Premium Days",   callback_data="adm_pay_days"),
+    )
+    b.row(InlineKeyboardButton(text="💎 Manage Plans", callback_data="adm_plans"))
+    # Per-method maintenance toggles
+    b.row(
+        InlineKeyboardButton(
+            text=f"⭐ Stars: {_m(stars_maint)}",
+            callback_data="adm_maint_stars_toggle"
+        ),
+    )
+    b.row(
+        InlineKeyboardButton(
+            text=f"📱 UPI: {_m(upi_maint)}",
+            callback_data="adm_maint_upi_toggle"
+        ),
+        InlineKeyboardButton(
+            text=f"🪙 Crypto: {_m(crypto_maint)}",
+            callback_data="adm_maint_crypto_toggle"
+        ),
+    )
+    # Auto-activation toggles
+    b.row(
+        InlineKeyboardButton(
+            text=f"📱 UPI Auto-Activate: {_a(upi_auto)}",
+            callback_data="adm_pay_upi_auto_toggle"
+        ),
+    )
+    b.row(
+        InlineKeyboardButton(
+            text=f"🪙 Crypto Auto-Activate: {_a(crypto_auto)}",
+            callback_data="adm_pay_crypto_auto_toggle"
+        ),
+    )
+    b.row(
+        InlineKeyboardButton(text="🔙 Admin Panel", callback_data="adm_back"),
+        InlineKeyboardButton(text="🏠 Main Menu",   callback_data="menu_main"),
+    )
+
+    txt = (
+        f"💰 <b>Payment Configuration</b>\n\n"
+        f"🪙 Crypto: <code>{crypto}</code>\n"
+        f"📱 UPI: <code>{upi}</code>\n"
+        f"⭐ Stars Price: <code>{stars}</code>\n"
+        f"📅 Premium Days: <code>{days}</code>\n\n"
+        f"<b>Status:</b>\n"
+        f"Stars: {_m(stars_maint)} | UPI: {_m(upi_maint)} | Crypto: {_m(crypto_maint)}\n\n"
+        f"<b>Auto-Activate (on payment proof):</b>\n"
+        f"UPI: {_a(upi_auto)} | Crypto: {_a(crypto_auto)}"
+    )
+    try: await call.message.edit_text(txt, reply_markup=b.as_markup())
+    except Exception: await call.message.answer(txt, reply_markup=b.as_markup())
+
+
+@router.callback_query(F.data == "adm_pay_upi_auto_toggle")
+async def cb_upi_auto_toggle(call: types.CallbackQuery):
+    if not is_admin(call.from_user.id): return
+    cur = bool(await get_setting("upi_auto_activate", False))
+    await set_setting("upi_auto_activate", not cur)
+    await call.answer(f"UPI Auto-Activate {'enabled' if not cur else 'disabled'}")
+    await cb_payment(call)
+
+@router.callback_query(F.data == "adm_pay_crypto_auto_toggle")
+async def cb_crypto_auto_toggle(call: types.CallbackQuery):
+    if not is_admin(call.from_user.id): return
+    cur = bool(await get_setting("crypto_auto_activate", False))
+    await set_setting("crypto_auto_activate", not cur)
+    await call.answer(f"Crypto Auto-Activate {'enabled' if not cur else 'disabled'}")
+    await cb_payment(call)
+
+
+
+_PAY_KEYS = {
+    "adm_pay_crypto": ("crypto_address", "🪙 New crypto wallet address:"),
+    "adm_pay_upi":    ("upi_id",         "📱 New UPI ID (e.g. name@bank):"),
+    "adm_pay_stars":  ("stars_price",    "⭐ New Stars price (number):"),
+    "adm_pay_days":   ("premium_days",   "📅 New premium duration in days (number):"),
+}
+
+@router.callback_query(F.data.startswith("adm_pay_"))
+async def cb_pay_config(call: types.CallbackQuery, state: FSMContext):
+    if not is_admin(call.from_user.id): return
+    # Skip the toggle callbacks — handled separately
+    if call.data in ("adm_pay_upi_auto_toggle", "adm_pay_crypto_auto_toggle"):
+        return
+    cfg = _PAY_KEYS.get(call.data)
+    if not cfg: return
+    await call.answer()
+    await state.set_state(AdminStates.pay_val)
+    await state.update_data(pay_key=cfg[0], pay_numeric=call.data in ("adm_pay_stars", "adm_pay_days"))
+    await call.message.answer(cfg[1])
+
+@router.message(AdminStates.pay_val)
+async def step_pay_val(msg: types.Message, state: FSMContext):
+    data = await state.get_data()
+    val  = msg.text.strip()
+    if data.get("pay_numeric"):
+        try: val = int(val)
+        except ValueError: await msg.answer("❌ Must be a number:"); return
+    await set_setting(data["pay_key"], val)
+    await msg.answer(
+        f"✅ Updated <b>{data['pay_key']}</b> = <code>{val}</code>",
+        reply_markup=_back("adm_payment", "🔙 Payment Config")
+    )
+    await state.clear()
+
+def register_admin_handlers(dp):
+    dp.include_router(router)
