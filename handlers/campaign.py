@@ -10,7 +10,7 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 from bson import ObjectId
 
-from database import users_col, get_free_limits, get_premium_limits
+from database import users_col, get_free_limits, get_premium_limits, get_setting
 from services.campaigns import (
     save_campaign, get_user_campaigns, delete_campaign, count_user_campaigns,
 )
@@ -36,6 +36,7 @@ class CampaignWizard(StatesGroup):
     delay_groups    = State()
     delay_messages  = State()
     repeat_interval = State()
+    auto_reply      = State()   # Item 8: optional auto-reply to campaign messages
 
 class LinkImportState(StatesGroup):
     waiting_link           = State()
@@ -46,6 +47,7 @@ class LinkImportState(StatesGroup):
     waiting_delay_groups   = State()
     waiting_delay_messages = State()
     waiting_repeat         = State()
+    waiting_auto_reply     = State()   # Item 8
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -53,28 +55,28 @@ def status_icon(s):
     return {"active": "▶️", "paused": "⏸", "stopped": "⏹"}.get(s, "❓")
 
 def back_to_main() -> InlineKeyboardButton:
-    return InlineKeyboardButton(text="Main Menu", callback_data="menu_main")
+    return InlineKeyboardButton(text="🏠 Main Menu", callback_data="menu_main")
 
 def campaign_keyboard(cid: str, status: str) -> InlineKeyboardMarkup:
     b = InlineKeyboardBuilder()
     if status == "active":
         b.row(
-            InlineKeyboardButton(text="Pause",  callback_data=f"camp_pause:{cid}"),
-            InlineKeyboardButton(text="Stop",   callback_data=f"camp_stop:{cid}"),
+            InlineKeyboardButton(text="⏸ Pause",  callback_data=f"camp_pause:{cid}"),
+            InlineKeyboardButton(text="⏹ Stop",   callback_data=f"camp_stop:{cid}"),
         )
     elif status == "paused":
         b.row(
-            InlineKeyboardButton(text="Resume", callback_data=f"camp_resume:{cid}"),
-            InlineKeyboardButton(text="Stop",   callback_data=f"camp_stop:{cid}"),
+            InlineKeyboardButton(text="▶️ Resume", callback_data=f"camp_resume:{cid}"),
+            InlineKeyboardButton(text="⏹ Stop",   callback_data=f"camp_stop:{cid}"),
         )
     elif status == "stopped":
-        b.row(InlineKeyboardButton(text="Restart", callback_data=f"camp_restart:{cid}"))
+        b.row(InlineKeyboardButton(text="🔄 Restart", callback_data=f"camp_restart:{cid}"))
     b.row(
-        InlineKeyboardButton(text="Delete", callback_data=f"camp_delete:{cid}"),
-        InlineKeyboardButton(text="Logs",   callback_data=f"camp_logs:{cid}"),
+        InlineKeyboardButton(text="🗑️ Delete", callback_data=f"camp_delete:{cid}"),
+        InlineKeyboardButton(text="📋 Logs",   callback_data=f"camp_logs:{cid}"),
     )
     b.row(
-        InlineKeyboardButton(text="Back to Campaigns", callback_data="menu_campaigns"),
+        InlineKeyboardButton(text="◀️ Campaigns", callback_data="menu_campaigns"),
         back_to_main(),
     )
     return b.as_markup()
@@ -88,8 +90,8 @@ def account_picker_keyboard(accounts, selected) -> InlineKeyboardMarkup:
         label = f"{tick} {phone}" + (f" (@{uname})" if uname and uname != "unknown" else "")
         b.row(InlineKeyboardButton(text=label, callback_data=f"acc_toggle:{phone}"))
     b.row(
-        InlineKeyboardButton(text="Use ALL", callback_data="acc_all"),
-        InlineKeyboardButton(text="Confirm", callback_data="acc_confirm"),
+        InlineKeyboardButton(text="✅ Use ALL", callback_data="acc_all"),
+        InlineKeyboardButton(text="✔️ Confirm", callback_data="acc_confirm"),
     )
     return b.as_markup()
 
@@ -115,20 +117,17 @@ def build_inline_url_keyboard(buttons: list[dict]) -> InlineKeyboardMarkup | Non
     if not buttons:
         return None
     b = InlineKeyboardBuilder()
-    color_emoji = {"blue": "[B]", "green": "[G]", "red": "[R]", "orange": "[B]"}
+    color_emoji = {"blue": "🔵", "green": "🟢", "red": "🔴", "orange": "🟠"}
     for btn in buttons:
-        ce = color_emoji.get(btn.get("color", "blue"), "[B]")
+        ce = color_emoji.get(btn.get("color", "blue"), "🔵")
         b.row(InlineKeyboardButton(text=f"{ce} {btn['text']}", url=btn["url"]))
     return b.as_markup()
 
 BUTTON_INSTRUCTIONS = (
-    "Add Coloured URL Buttons (optional)\n\n"
+    "🎨 <b>Add Coloured URL Buttons</b> (optional)\n\n"
     "Format — one per line:\n"
     "<code>Button Text | https://url | color</code>\n\n"
-    "Colors:\n"
-    "  <b>blue</b>  = default Telegram blue\n"
-    "  <b>green</b> = success green\n"
-    "  <b>red</b>   = danger red\n\n"
+    "Colors: <b>blue</b>  <b>green</b>  <b>red</b>\n\n"
     "Example:\n"
     "<code>Join Channel | https://t.me/mychan | green</code>\n"
     "<code>Visit Site   | https://example.com | blue</code>\n"
@@ -155,6 +154,16 @@ async def _get_campaign_limit(uid):
 @router.message(Command("new_campaign"))
 async def new_campaign_cmd(msg: types.Message, state: FSMContext, uid_override: int = None):
     uid   = uid_override or msg.from_user.id
+    # Item 13: check accounts first
+    accounts = await get_user_accounts(uid)
+    if not accounts:
+        b = InlineKeyboardBuilder()
+        b.row(InlineKeyboardButton(text="👤 Add Account", callback_data="menu_accounts"))
+        b.row(InlineKeyboardButton(text="🏠 Main Menu",   callback_data="menu_main"))
+        return await msg.answer(
+            "❌ <b>No accounts linked!</b>\n\nPlease add a Telegram account first before creating a campaign.",
+            reply_markup=b.as_markup()
+        )
     count = await count_user_campaigns(uid)
     limit = await _get_campaign_limit(uid)
     if count >= limit:
@@ -163,7 +172,7 @@ async def new_campaign_cmd(msg: types.Message, state: FSMContext, uid_override: 
         )
     await state.update_data(_uid=uid)
     await state.set_state(CampaignWizard.name)
-    await msg.answer("📣 <b>New Campaign</b>\n\nStep 1 — Enter a name:")
+    await msg.answer("📣 <b>New Campaign</b>\n\nStep 1 — Enter a name for this campaign:")
 
 @router.message(CampaignWizard.name)
 async def step_name(msg: types.Message, state: FSMContext):
@@ -176,7 +185,7 @@ async def step_text(msg: types.Message, state: FSMContext):
     await state.update_data(text=msg.text)
     await state.set_state(CampaignWizard.buttons)
     b = InlineKeyboardBuilder()
-    b.row(InlineKeyboardButton(text="Skip Buttons", callback_data="buttons_skip"))
+    b.row(InlineKeyboardButton(text="⏭️ Skip Buttons", callback_data="buttons_skip"))
     await msg.answer(f"Step 3 — {BUTTON_INSTRUCTIONS}", reply_markup=b.as_markup())
 
 @router.callback_query(F.data == "buttons_skip", CampaignWizard.buttons)
@@ -197,8 +206,8 @@ async def step_buttons(msg: types.Message, state: FSMContext):
 async def _ask_media(msg, state):
     await state.set_state(CampaignWizard.media)
     b = InlineKeyboardBuilder()
-    b.row(InlineKeyboardButton(text="Skip Media", callback_data="media_skip"))
-    await msg.answer("Step 4 — Attach <b>photo/video/sticker/GIF</b> or tap Skip:", reply_markup=b.as_markup())
+    b.row(InlineKeyboardButton(text="⏭️ Skip Media", callback_data="media_skip"))
+    await msg.answer("Step 4 — Attach <b>photo / video / sticker / GIF</b> or tap Skip:", reply_markup=b.as_markup())
 
 @router.callback_query(F.data == "media_skip", CampaignWizard.media)
 async def media_skip(call: types.CallbackQuery, state: FSMContext):
@@ -209,13 +218,13 @@ async def media_skip(call: types.CallbackQuery, state: FSMContext):
 @router.message(CampaignWizard.media)
 async def step_media(msg: types.Message, state: FSMContext):
     fid = mtype = None
-    if msg.photo:           fid, mtype = msg.photo[-1].file_id, "photo"
-    elif msg.video:         fid, mtype = msg.video.file_id,     "video"
-    elif msg.animation:     fid, mtype = msg.animation.file_id, "animation"
-    elif msg.sticker:       fid, mtype = msg.sticker.file_id,   "sticker"
-    elif msg.audio:         fid, mtype = msg.audio.file_id,     "audio"
-    elif msg.voice:         fid, mtype = msg.voice.file_id,     "voice"
-    elif msg.document:      fid, mtype = msg.document.file_id,  "document"
+    if msg.photo:       fid, mtype = msg.photo[-1].file_id, "photo"
+    elif msg.video:     fid, mtype = msg.video.file_id,     "video"
+    elif msg.animation: fid, mtype = msg.animation.file_id, "animation"
+    elif msg.sticker:   fid, mtype = msg.sticker.file_id,   "sticker"
+    elif msg.audio:     fid, mtype = msg.audio.file_id,     "audio"
+    elif msg.voice:     fid, mtype = msg.voice.file_id,     "voice"
+    elif msg.document:  fid, mtype = msg.document.file_id,  "document"
     else:
         await msg.answer("⚠️ Unsupported media. Send photo/video/sticker/GIF/audio or tap Skip.")
         return
@@ -226,7 +235,7 @@ async def step_media(msg: types.Message, state: FSMContext):
 async def _ask_groups(msg, state):
     await state.set_state(CampaignWizard.groups)
     b = InlineKeyboardBuilder()
-    b.row(InlineKeyboardButton(text="All Joined Groups", callback_data="groups_all"))
+    b.row(InlineKeyboardButton(text="📋 All Joined Groups", callback_data="groups_all"))
     await msg.answer(
         "Step 5 — Enter <b>target group usernames</b> (comma/newline):\n"
         "<code>@group1, @group2</code>\n\n"
@@ -234,15 +243,22 @@ async def _ask_groups(msg, state):
         reply_markup=b.as_markup()
     )
 
+# Item 12: send "fetching" message immediately, delete after done
 @router.callback_query(F.data == "groups_all", CampaignWizard.groups)
 async def groups_all(call: types.CallbackQuery, state: FSMContext):
-    await safe_answer(call, "Fetching...")
+    await safe_answer(call)
+    wait_msg = await call.message.answer(
+        "⏳ <b>Fetching your joined groups...</b>\n\nPlease wait, this may take a few seconds."
+    )
     from services.group_scraper import fetch_joined_public_groups
-    data = await state.get_data()
-    uid  = data.get("_uid") or call.from_user.id
+    data     = await state.get_data()
+    uid      = data.get("_uid") or call.from_user.id
     accounts = await get_user_accounts(uid)
     if not accounts:
-        await call.message.answer("❌ No accounts linked."); await state.clear(); return
+        try: await wait_msg.delete()
+        except Exception: pass
+        await call.message.answer("❌ No accounts linked. Add one from the main menu.")
+        await state.clear(); return
     all_groups = []
     for acc in accounts:
         try:
@@ -251,12 +267,14 @@ async def groups_all(call: types.CallbackQuery, state: FSMContext):
         except Exception:
             pass
     all_groups = list(dict.fromkeys(g.lstrip("@") for g in all_groups if g))
+    try: await wait_msg.delete()
+    except Exception: pass
     if not all_groups:
-        await call.message.answer("⚠️ No joined groups found. Enter manually."); return
+        await call.message.answer("⚠️ No joined groups found. Please enter them manually."); return
     await state.update_data(groups=all_groups, selected_phones=[], all_accounts=accounts)
     await state.set_state(CampaignWizard.accounts)
     await call.message.answer(
-        f"✅ {len(all_groups)} joined groups.\n\nStep 6 — Choose accounts:",
+        f"✅ <b>{len(all_groups)} joined groups found!</b>\n\nStep 6 — Choose accounts to send from:",
         reply_markup=account_picker_keyboard(accounts, [])
     )
 
@@ -266,14 +284,14 @@ async def step_groups(msg: types.Message, state: FSMContext):
     groups = [g.strip().lstrip("@") for g in raw.split(",") if g.strip()]
     if not groups:
         await msg.answer("⚠️ Enter at least one group."); return
-    data = await state.get_data()
-    uid  = data.get("_uid") or msg.from_user.id
+    data     = await state.get_data()
+    uid      = data.get("_uid") or msg.from_user.id
     accounts = await get_user_accounts(uid)
     if not accounts:
         await msg.answer("❌ No accounts linked."); await state.clear(); return
     await state.update_data(groups=groups, selected_phones=[], all_accounts=accounts)
     await state.set_state(CampaignWizard.accounts)
-    await msg.answer("Step 6 — Choose accounts:", reply_markup=account_picker_keyboard(accounts, []))
+    await msg.answer("Step 6 — Choose accounts to send from:", reply_markup=account_picker_keyboard(accounts, []))
 
 @router.callback_query(F.data.startswith("acc_toggle:"), CampaignWizard.accounts)
 async def acc_toggle(call: types.CallbackQuery, state: FSMContext):
@@ -289,7 +307,7 @@ async def acc_toggle(call: types.CallbackQuery, state: FSMContext):
 
 @router.callback_query(F.data == "acc_all", CampaignWizard.accounts)
 async def acc_all(call: types.CallbackQuery, state: FSMContext):
-    await safe_answer(call, "All accounts selected")
+    await safe_answer(call, "✅ All accounts selected")
     await state.update_data(accounts_used="/all")
     await state.set_state(CampaignWizard.delay_groups)
     try: await call.message.edit_text("Step 7 — Delay between groups (seconds):")
@@ -297,10 +315,11 @@ async def acc_all(call: types.CallbackQuery, state: FSMContext):
 
 @router.callback_query(F.data == "acc_confirm", CampaignWizard.accounts)
 async def acc_confirm(call: types.CallbackQuery, state: FSMContext):
-    data = await state.get_data(); sel = data.get("selected_phones", [])
+    data = await state.get_data()
+    sel  = data.get("selected_phones", [])
     if not sel:
         await safe_answer(call, "⚠️ Select at least one or tap Use ALL.", alert=True); return
-    await safe_answer(call, f"✅ {len(sel)} confirmed")
+    await safe_answer(call, f"✅ {len(sel)} account(s) confirmed")
     await state.update_data(accounts_used=",".join(sel))
     await state.set_state(CampaignWizard.delay_groups)
     try: await call.message.edit_text("Step 7 — Delay between groups (seconds):")
@@ -330,42 +349,93 @@ async def step_repeat_interval(msg: types.Message, state: FSMContext):
         if ri < 0: raise ValueError
     except ValueError:
         await msg.answer("⚠️ Enter 0 or more:"); return
+    await state.update_data(repeat_interval=ri)
+    # Item 8: ask auto-reply
+    await state.set_state(CampaignWizard.auto_reply)
+    b = InlineKeyboardBuilder()
+    b.row(InlineKeyboardButton(text="⏭️ Skip — No Auto-Reply", callback_data="auto_reply_skip"))
+    await msg.answer(
+        "Step 10 — <b>Auto-Reply</b> (optional)\n\n"
+        "When someone replies to your campaign message in a group, "
+        "the bot will automatically send this reply.\n\n"
+        "Send your auto-reply text, or tap <b>Skip</b>:",
+        reply_markup=b.as_markup()
+    )
 
+@router.callback_query(F.data == "auto_reply_skip", CampaignWizard.auto_reply)
+async def auto_reply_skip_cb(call: types.CallbackQuery, state: FSMContext):
+    await safe_answer(call)
+    await state.update_data(auto_reply_message="", auto_reply_enabled=False)
+    await _finish_campaign(call.message, state)
+
+@router.message(CampaignWizard.auto_reply)
+async def step_auto_reply(msg: types.Message, state: FSMContext):
+    await state.update_data(auto_reply_message=msg.text.strip(), auto_reply_enabled=True)
+    await msg.answer("✅ Auto-reply message saved!")
+    await _finish_campaign(msg, state)
+
+async def _finish_campaign(msg, state: FSMContext):
     data         = await state.get_data()
     uid          = data.get("_uid") or msg.from_user.id
     buttons_data = data.get("buttons", [])
+    ri           = data.get("repeat_interval", 0)
+
+    # Fetch watermark settings
+    bot_wm     = await get_setting("watermark_bot_username", "")
+    updates_wm = await get_setting("watermark_updates_channel", "")
 
     campaign_id = await save_campaign(
-        owner_id=uid, name=data["name"],
-        text=data["text"], media_path=data.get("media"),
-        target_groups=data["groups"], accounts_used=data.get("accounts_used", "/all"),
-        delay_group=data["delay_groups"], delay_msg=data["delay_messages"],
-        repeat_interval=ri, media_type=data.get("media_type"),
+        owner_id=uid,
+        name=data["name"],
+        text=data.get("text", ""),
+        media_path=data.get("media"),
+        target_groups=data["groups"],
+        accounts_used=data.get("accounts_used", "/all"),
+        delay_group=data.get("delay_groups", 10),
+        delay_msg=data.get("delay_messages", 15),
+        repeat_interval=ri,
+        media_type=data.get("media_type"),
         buttons=buttons_data,
+        auto_reply_message=data.get("auto_reply_message", ""),
+        auto_reply_enabled=data.get("auto_reply_enabled", False),
+        watermark_bot_username=bot_wm,
+        watermark_updates_channel=updates_wm,
     )
-    count = await count_user_campaigns(uid)
-    limit = await _get_campaign_limit(uid)
+    count   = await count_user_campaigns(uid)
+    limit   = await _get_campaign_limit(uid)
     acc_lbl = "All accounts" if data.get("accounts_used", "/all") == "/all" else f"{len(data.get('accounts_used','').split(','))} account(s)"
     ri_lbl  = "once" if ri == 0 else f"every {ri}s"
+    ar_lbl  = "✅ ON" if data.get("auto_reply_enabled") else "❌ OFF"
 
     preview_kb = build_inline_url_keyboard(buttons_data)
     if preview_kb:
-        await msg.answer("Button preview:", reply_markup=preview_kb)
+        await msg.answer("🎨 Button preview:", reply_markup=preview_kb)
 
     await msg.answer(
         f"✅ <b>Campaign '{data['name']}' launched!</b>\n\n"
-        f"{acc_lbl} | {len(data['groups'])} groups | {ri_lbl}\n"
-        f"Slots: {count}/{limit}"
+        f"📋 {acc_lbl} | {len(data['groups'])} groups | {ri_lbl}\n"
+        f"💬 Auto-reply: {ar_lbl}\n"
+        f"📊 Slots: {count}/{limit}"
     )
     task = asyncio.create_task(schedule_campaign(str(campaign_id)))
     task_registry.register(str(campaign_id), task)
     await state.clear()
 
-# ── /forward_post ─────────────────────────────────────────────────────────────
+# ── /forward_post — Item 11: forward as-is, no button adding step ──────────────
 
 @router.message(Command("forward_post"))
 async def new_campaign_from_link(msg: types.Message, state: FSMContext, uid_override: int = None):
-    uid   = uid_override or msg.from_user.id
+    uid = uid_override or msg.from_user.id
+    # Item 13: check accounts first
+    accounts = await get_user_accounts(uid)
+    if not accounts:
+        b = InlineKeyboardBuilder()
+        b.row(InlineKeyboardButton(text="👤 Add Account", callback_data="menu_accounts"))
+        b.row(InlineKeyboardButton(text="🏠 Main Menu",   callback_data="menu_main"))
+        return await msg.answer(
+            "❌ <b>No accounts linked!</b>\n\nPlease add a Telegram account first before creating a campaign.",
+            reply_markup=b.as_markup()
+        )
     count = await count_user_campaigns(uid)
     limit = await _get_campaign_limit(uid)
     if count >= limit:
@@ -373,8 +443,9 @@ async def new_campaign_from_link(msg: types.Message, state: FSMContext, uid_over
     await state.update_data(_uid=uid)
     await state.set_state(LinkImportState.waiting_link)
     await msg.answer(
-        "Forward from Post Link\n\n"
-        "Send a public post link:\n<code>https://t.me/channel/123</code>"
+        "🔗 <b>Forward Post Campaign</b>\n\n"
+        "Send a public post link:\n<code>https://t.me/channel/123</code>\n\n"
+        "The post will be forwarded as-is to all target groups."
     )
 
 @router.message(LinkImportState.waiting_link)
@@ -383,18 +454,20 @@ async def link_step(msg: types.Message, state: FSMContext):
     match = re.match(r"https?://t\.me/([^/]+)/(\d+)", link)
     if not match:
         await msg.answer("❌ Invalid format. Must be like: https://t.me/channel/123"); return
-    chat_id = match.group(1); msg_id = int(match.group(2))
+    chat_id = match.group(1)
+    msg_id  = int(match.group(2))
     data    = await state.get_data()
     uid     = data.get("_uid") or msg.from_user.id
     try:
         fwd = await msg.bot.forward_message(uid, f"@{chat_id}", msg_id)
         await state.update_data(
-            forwarded_from=chat_id, forwarded_msg_id=msg_id,
+            forwarded_from=chat_id,
+            forwarded_msg_id=msg_id,
             forward_file_id=_extract_file_id(fwd),
             forward_media_type=_extract_media_type(fwd),
             forward_caption=fwd.caption or fwd.text or "",
         )
-        await msg.answer("✅ Post fetched!\n\nEnter a campaign name:")
+        await msg.answer("✅ Post fetched!\n\nStep 2 — Enter a name for this campaign:")
         await state.set_state(LinkImportState.waiting_name)
     except Exception as e:
         await msg.answer(f"❌ Could not fetch post: {e}")
@@ -418,41 +491,32 @@ def _extract_media_type(m):
 @router.message(LinkImportState.waiting_name)
 async def link_name_step(msg: types.Message, state: FSMContext):
     await state.update_data(name=msg.text.strip())
-    await state.set_state(LinkImportState.waiting_buttons)
-    b = InlineKeyboardBuilder()
-    b.row(InlineKeyboardButton(text="Skip Buttons", callback_data="link_buttons_skip"))
-    await msg.answer(BUTTON_INSTRUCTIONS, reply_markup=b.as_markup())
-
-@router.callback_query(F.data == "link_buttons_skip", LinkImportState.waiting_buttons)
-async def link_buttons_skip(call: types.CallbackQuery, state: FSMContext):
-    await safe_answer(call)
-    await state.update_data(buttons=[])
-    await _ask_link_groups(call.message, state)
-
-@router.message(LinkImportState.waiting_buttons)
-async def link_buttons_step(msg: types.Message, state: FSMContext):
-    raw = msg.text.strip()
-    buttons = [] if raw.lower() == "skip" else parse_buttons(raw)
-    await state.update_data(buttons=buttons)
+    # Item 11: NO button step for forward campaigns — go straight to groups
     await _ask_link_groups(msg, state)
 
 async def _ask_link_groups(msg, state):
     await state.set_state(LinkImportState.waiting_groups)
     b = InlineKeyboardBuilder()
-    b.row(InlineKeyboardButton(text="All Joined Groups", callback_data="groups_all"))
+    b.row(InlineKeyboardButton(text="📋 All Joined Groups", callback_data="groups_all"))
     await msg.answer(
-        "Enter group usernames (comma/newline):\n<code>@group1, @group2</code>\n\nOr tap All Joined Groups:",
+        "Step 3 — Enter group usernames (comma/newline):\n<code>@group1, @group2</code>\n\nOr tap All Joined Groups:",
         reply_markup=b.as_markup()
     )
 
+# Item 12: "fetching" wait message for forward campaign groups_all too
 @router.callback_query(F.data == "groups_all", LinkImportState.waiting_groups)
 async def link_groups_all(call: types.CallbackQuery, state: FSMContext):
-    await safe_answer(call, "Fetching...")
+    await safe_answer(call)
+    wait_msg = await call.message.answer(
+        "⏳ <b>Fetching your joined groups...</b>\n\nPlease wait, this may take a few seconds."
+    )
     from services.group_scraper import fetch_joined_public_groups
-    data = await state.get_data()
-    uid  = data.get("_uid") or call.from_user.id
+    data     = await state.get_data()
+    uid      = data.get("_uid") or call.from_user.id
     accounts = await get_user_accounts(uid)
     if not accounts:
+        try: await wait_msg.delete()
+        except Exception: pass
         await call.message.answer("❌ No accounts linked."); await state.clear(); return
     all_groups = []
     for acc in accounts:
@@ -462,12 +526,14 @@ async def link_groups_all(call: types.CallbackQuery, state: FSMContext):
         except Exception:
             pass
     all_groups = list(dict.fromkeys(g.lstrip("@") for g in all_groups if g))
+    try: await wait_msg.delete()
+    except Exception: pass
     if not all_groups:
         await call.message.answer("⚠️ No joined groups found. Enter manually."); return
     await state.update_data(groups=all_groups, selected_phones=[], all_accounts=accounts)
     await state.set_state(LinkImportState.waiting_accounts)
     await call.message.answer(
-        f"✅ {len(all_groups)} joined groups.\n\nChoose accounts:",
+        f"✅ <b>{len(all_groups)} joined groups found!</b>\n\nChoose accounts to send from:",
         reply_markup=account_picker_keyboard(accounts, [])
     )
 
@@ -476,8 +542,8 @@ async def link_groups_step(msg: types.Message, state: FSMContext):
     raw    = msg.text.replace("\n", ",")
     groups = [g.strip().lstrip("@") for g in raw.split(",") if g.strip()]
     if not groups: await msg.answer("⚠️ Enter at least one group."); return
-    data = await state.get_data()
-    uid  = data.get("_uid") or msg.from_user.id
+    data     = await state.get_data()
+    uid      = data.get("_uid") or msg.from_user.id
     accounts = await get_user_accounts(uid)
     if not accounts: await msg.answer("❌ No accounts linked."); await state.clear(); return
     await state.update_data(groups=groups, selected_phones=[], all_accounts=accounts)
@@ -485,27 +551,29 @@ async def link_groups_step(msg: types.Message, state: FSMContext):
     await msg.answer("Choose accounts:", reply_markup=account_picker_keyboard(accounts, []))
 
 @router.callback_query(F.data == "acc_all", LinkImportState.waiting_accounts)
-async def link_acc_all(call, state):
-    await safe_answer(call)
+async def link_acc_all(call: types.CallbackQuery, state: FSMContext):
+    await safe_answer(call, "✅ All accounts selected")
     await state.update_data(accounts_used="/all")
     await state.set_state(LinkImportState.waiting_delay_groups)
-    try: await call.message.edit_text("Delay between groups (seconds):")
+    try: await call.message.edit_text("Step 4 — Delay between groups (seconds):")
     except Exception: pass
 
 @router.callback_query(F.data == "acc_confirm", LinkImportState.waiting_accounts)
-async def link_acc_confirm(call, state):
-    data = await state.get_data(); sel = data.get("selected_phones", [])
+async def link_acc_confirm(call: types.CallbackQuery, state: FSMContext):
+    data = await state.get_data()
+    sel  = data.get("selected_phones", [])
     if not sel: await safe_answer(call, "⚠️ Select at least one.", alert=True); return
-    await safe_answer(call)
+    await safe_answer(call, f"✅ {len(sel)} confirmed")
     await state.update_data(accounts_used=",".join(sel))
     await state.set_state(LinkImportState.waiting_delay_groups)
-    try: await call.message.edit_text("Delay between groups (seconds):")
+    try: await call.message.edit_text("Step 4 — Delay between groups (seconds):")
     except Exception: pass
 
 @router.callback_query(F.data.startswith("acc_toggle:"), LinkImportState.waiting_accounts)
-async def link_acc_toggle(call, state):
+async def link_acc_toggle(call: types.CallbackQuery, state: FSMContext):
     phone = call.data.split(":")[1]
-    data  = await state.get_data(); sel = data.get("selected_phones", [])
+    data  = await state.get_data()
+    sel   = data.get("selected_phones", [])
     if phone in sel: sel.remove(phone)
     else: sel.append(phone)
     await state.update_data(selected_phones=sel)
@@ -514,44 +582,83 @@ async def link_acc_toggle(call, state):
     await safe_answer(call)
 
 @router.message(LinkImportState.waiting_delay_groups)
-async def link_delay_g(msg, state):
+async def link_delay_g(msg: types.Message, state: FSMContext):
     try: await state.update_data(delay_groups=int(msg.text))
     except ValueError: await msg.answer("⚠️ Number please:"); return
     await state.set_state(LinkImportState.waiting_delay_messages)
-    await msg.answer("Delay between messages per group (seconds):")
+    await msg.answer("Step 5 — Delay between messages per group (seconds):")
 
 @router.message(LinkImportState.waiting_delay_messages)
-async def link_delay_m(msg, state):
+async def link_delay_m(msg: types.Message, state: FSMContext):
     try: await state.update_data(delay_messages=int(msg.text))
     except ValueError: await msg.answer("⚠️ Number please:"); return
     await state.set_state(LinkImportState.waiting_repeat)
-    await msg.answer("Repeat interval seconds (0 = once):")
+    await msg.answer("Step 6 — Repeat interval seconds (0 = run once):")
 
 @router.message(LinkImportState.waiting_repeat)
 async def link_repeat(msg: types.Message, state: FSMContext):
-    try: ri = int(msg.text); assert ri >= 0
-    except: await msg.answer("⚠️ Enter 0 or more:"); return
+    try:
+        ri = int(msg.text)
+        assert ri >= 0
+    except Exception:
+        await msg.answer("⚠️ Enter 0 or more:"); return
+    await state.update_data(repeat_interval=ri)
+    # Item 8: ask auto-reply for forward campaigns too
+    await state.set_state(LinkImportState.waiting_auto_reply)
+    b = InlineKeyboardBuilder()
+    b.row(InlineKeyboardButton(text="⏭️ Skip — No Auto-Reply", callback_data="link_auto_reply_skip"))
+    await msg.answer(
+        "Step 7 — <b>Auto-Reply</b> (optional)\n\n"
+        "When someone replies to your forwarded post in a group, "
+        "the bot will automatically send this reply.\n\n"
+        "Send your auto-reply text, or tap <b>Skip</b>:",
+        reply_markup=b.as_markup()
+    )
+
+@router.callback_query(F.data == "link_auto_reply_skip", LinkImportState.waiting_auto_reply)
+async def link_auto_reply_skip(call: types.CallbackQuery, state: FSMContext):
+    await safe_answer(call)
+    await state.update_data(auto_reply_message="", auto_reply_enabled=False)
+    await _finish_link_campaign(call.message, state)
+
+@router.message(LinkImportState.waiting_auto_reply)
+async def link_auto_reply_step(msg: types.Message, state: FSMContext):
+    await state.update_data(auto_reply_message=msg.text.strip(), auto_reply_enabled=True)
+    await msg.answer("✅ Auto-reply saved!")
+    await _finish_link_campaign(msg, state)
+
+async def _finish_link_campaign(msg, state: FSMContext):
     data = await state.get_data()
     uid  = data.get("_uid") or msg.from_user.id
+    ri   = data.get("repeat_interval", 0)
+
+    bot_wm     = await get_setting("watermark_bot_username", "")
+    updates_wm = await get_setting("watermark_updates_channel", "")
+
     campaign_id = await save_campaign(
-        owner_id=uid, name=data["name"],
+        owner_id=uid,
+        name=data["name"],
         text=data.get("forward_caption", ""),
         media_path=data.get("forward_file_id"),
         target_groups=data["groups"],
         accounts_used=data.get("accounts_used", "/all"),
-        delay_group=data["delay_groups"], delay_msg=data["delay_messages"],
+        delay_group=data.get("delay_groups", 10),
+        delay_msg=data.get("delay_messages", 15),
         repeat_interval=ri,
         forwarded_from=data.get("forwarded_from"),
         forwarded_msg_id=data.get("forwarded_msg_id"),
         media_type=data.get("forward_media_type"),
-        buttons=data.get("buttons", []),
+        buttons=[],  # Item 11: no buttons on forward campaigns
+        auto_reply_message=data.get("auto_reply_message", ""),
+        auto_reply_enabled=data.get("auto_reply_enabled", False),
+        watermark_bot_username=bot_wm,
+        watermark_updates_channel=updates_wm,
     )
-    btn_kb = build_inline_url_keyboard(data.get("buttons", []))
-    if btn_kb:
-        await msg.answer("Button preview:", reply_markup=btn_kb)
+    ar_lbl = "✅ ON" if data.get("auto_reply_enabled") else "❌ OFF"
     await msg.answer(
-        f"✅ <b>Campaign '{data['name']}' launched!</b>\n"
-        f"{len(data['groups'])} groups | {'once' if ri == 0 else f'every {ri}s'}"
+        f"✅ <b>Forward Campaign '{data['name']}' launched!</b>\n\n"
+        f"📋 {len(data['groups'])} groups | {'once' if ri == 0 else f'every {ri}s'}\n"
+        f"💬 Auto-reply: {ar_lbl}"
     )
     task = asyncio.create_task(schedule_campaign(str(campaign_id)))
     task_registry.register(str(campaign_id), task)
@@ -571,19 +678,21 @@ async def _send_campaigns_list(uid, msg):
     limit     = await _get_campaign_limit(uid)
     if not campaigns:
         b = InlineKeyboardBuilder()
-        b.row(InlineKeyboardButton(text="New Campaign", callback_data="camp_new_msg"))
-        b.row(back_to_main())
+        b.row(InlineKeyboardButton(text="📣 New Campaign", callback_data="camp_new_msg"))
+        b.row(InlineKeyboardButton(text="🏠 Main Menu",    callback_data="menu_main"))
         return await msg.answer("No campaigns yet.", reply_markup=b.as_markup())
     await msg.answer(f"📣 <b>Your Campaigns ({len(campaigns)}/{limit})</b>")
     for c in campaigns:
-        cid    = str(c["_id"]); status = c.get("status", "stopped")
+        cid    = str(c["_id"])
+        status = c.get("status", "stopped")
         groups = c.get("target_groups", [])
         ri     = int(c.get("repeat_interval", 0))
         ri_lbl = "once" if ri == 0 else f"every {ri}s"
         btns   = c.get("buttons", [])
+        ar     = "💬" if c.get("auto_reply_enabled") else ""
         btn_tag = f" [{len(btns)} btns]" if btns else ""
         await msg.answer(
-            f"{status_icon(status)} <b>{c['name']}</b>{btn_tag}\n"
+            f"{status_icon(status)} <b>{c['name']}</b>{btn_tag} {ar}\n"
             f"<code>{status}</code> | {ri_lbl} | {len(groups)} groups",
             reply_markup=campaign_keyboard(cid, status)
         )
@@ -591,21 +700,21 @@ async def _send_campaigns_list(uid, msg):
 # ── Control callbacks ─────────────────────────────────────────────────────────
 
 @router.callback_query(F.data.startswith("camp_pause:"))
-async def cb_pause(call):
+async def cb_pause(call: types.CallbackQuery):
     await safe_answer(call, "Pausing...")
     cid = call.data.split(":")[1]; task_registry.cancel(cid); await _set_status(cid, "paused")
     try: await call.message.edit_reply_markup(reply_markup=campaign_keyboard(cid, "paused"))
     except Exception: pass
 
 @router.callback_query(F.data.startswith("camp_stop:"))
-async def cb_stop(call):
+async def cb_stop(call: types.CallbackQuery):
     await safe_answer(call, "Stopping...")
     cid = call.data.split(":")[1]; task_registry.cancel(cid); await _set_status(cid, "stopped")
     try: await call.message.edit_reply_markup(reply_markup=campaign_keyboard(cid, "stopped"))
     except Exception: pass
 
 @router.callback_query(F.data.startswith("camp_resume:"))
-async def cb_resume(call):
+async def cb_resume(call: types.CallbackQuery):
     await safe_answer(call, "Resuming...")
     cid = call.data.split(":")[1]; await _set_status(cid, "active")
     task = asyncio.create_task(schedule_campaign(cid)); task_registry.register(cid, task)
@@ -613,7 +722,7 @@ async def cb_resume(call):
     except Exception: pass
 
 @router.callback_query(F.data.startswith("camp_restart:"))
-async def cb_restart(call):
+async def cb_restart(call: types.CallbackQuery):
     await safe_answer(call, "Restarting...")
     cid = call.data.split(":")[1]; task_registry.cancel(cid); await _set_status(cid, "active")
     task = asyncio.create_task(schedule_campaign(cid)); task_registry.register(cid, task)
@@ -621,19 +730,19 @@ async def cb_restart(call):
     except Exception: pass
 
 @router.callback_query(F.data.startswith("camp_delete:"))
-async def cb_delete(call):
+async def cb_delete(call: types.CallbackQuery):
     await safe_answer(call, "Deleting...")
     cid = call.data.split(":")[1]; task_registry.cancel(cid); await delete_campaign(cid)
     count = await count_user_campaigns(call.from_user.id)
     limit = await _get_campaign_limit(call.from_user.id)
     b = InlineKeyboardBuilder()
-    b.row(InlineKeyboardButton(text="New Campaign", callback_data="camp_new_msg"))
-    b.row(back_to_main())
-    try: await call.message.edit_text(f"Deleted. Slots: {count}/{limit}", reply_markup=b.as_markup())
+    b.row(InlineKeyboardButton(text="📣 New Campaign", callback_data="camp_new_msg"))
+    b.row(InlineKeyboardButton(text="🏠 Main Menu",    callback_data="menu_main"))
+    try: await call.message.edit_text(f"🗑️ Deleted. Slots: {count}/{limit}", reply_markup=b.as_markup())
     except Exception: pass
 
 @router.callback_query(F.data.startswith("camp_logs:"))
-async def cb_logs(call):
+async def cb_logs(call: types.CallbackQuery):
     await safe_answer(call, "Loading...")
     asyncio.create_task(_send_logs(call))
 
