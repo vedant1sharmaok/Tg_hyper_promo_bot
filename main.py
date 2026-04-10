@@ -4,12 +4,13 @@ import os
 import sys
 import filelock
 from fastapi import FastAPI
-from aiogram import Bot, Dispatcher, types
-from aiogram.types import BotCommand
+from aiogram import Bot, Dispatcher, types, BaseMiddleware
+from aiogram.types import BotCommand, Update
 from aiogram.fsm.storage.memory import MemoryStorage
 from aiogram.enums import ParseMode
 from contextlib import asynccontextmanager
 from dotenv import load_dotenv
+from typing import Callable, Any, Awaitable
 
 load_dotenv()
 
@@ -30,6 +31,54 @@ if not BOT_TOKEN:
 
 bot = Bot(token=BOT_TOKEN, parse_mode=ParseMode.HTML)
 dp  = Dispatcher(storage=MemoryStorage())
+
+# ── Item 10: Ban check middleware ─────────────────────────────────────────────
+
+class BanCheckMiddleware(BaseMiddleware):
+    """Block all updates from banned users before any handler runs."""
+    async def __call__(
+        self,
+        handler: Callable[[Update, dict[str, Any]], Awaitable[Any]],
+        event: Update,
+        data: dict[str, Any],
+    ) -> Any:
+        # Get user id from whatever update type this is
+        uid = None
+        try:
+            if hasattr(event, "message") and event.message:
+                uid = event.message.from_user.id if event.message.from_user else None
+            elif hasattr(event, "callback_query") and event.callback_query:
+                uid = event.callback_query.from_user.id
+            elif hasattr(event, "from_user") and event.from_user:
+                uid = event.from_user.id
+        except Exception:
+            pass
+
+        if uid:
+            from database import users_col
+            from config import ADMINS
+            if uid not in ADMINS:
+                try:
+                    user = await users_col.find_one({"telegram_id": uid}, {"is_banned": 1})
+                    if user and user.get("is_banned"):
+                        # Try to notify once, then silently drop
+                        try:
+                            _bot = data.get("bot") or bot
+                            await _bot.send_message(
+                                uid,
+                                "🚫 You have been banned from using this bot."
+                            )
+                        except Exception:
+                            pass
+                        return  # drop the update entirely
+                except Exception:
+                    pass
+
+        return await handler(event, data)
+
+dp.update.outer_middleware(BanCheckMiddleware())
+
+# ── Handlers ──────────────────────────────────────────────────────────────────
 
 logger.info("Loading handlers...")
 try:
@@ -130,6 +179,10 @@ if api_router:
     app.include_router(api_router, prefix="/api")
 
 
+@app.get("/")
+async def root():
+    return {"status": "running"}
+
 @app.get("/health")
 async def health_check():
     try:
@@ -183,7 +236,7 @@ async def auto_log_cleanup_loop():
     logger.info("Auto log cleanup loop started")
     while True:
         try:
-            await asyncio.sleep(86400)  # run once per day
+            await asyncio.sleep(86400)
             cutoff = datetime.datetime.utcnow() - datetime.timedelta(days=7)
             from database import logs_col
             res = await logs_col.delete_many({"timestamp": {"$lt": cutoff}})
@@ -195,12 +248,12 @@ async def auto_log_cleanup_loop():
 
 
 async def premium_expiry_check_loop():
-    """Check and expire premium memberships daily."""
+    """Check and expire premium memberships hourly."""
     import datetime
     logger.info("Premium expiry check loop started")
     while True:
         try:
-            await asyncio.sleep(3600)  # check hourly
+            await asyncio.sleep(3600)
             now = datetime.datetime.utcnow()
             from database import users_col
             expired = await users_col.find(
@@ -215,7 +268,7 @@ async def premium_expiry_check_loop():
                     await bot.send_message(
                         u["telegram_id"],
                         "⚠️ Your <b>Premium membership</b> has expired.\n\n"
-                        "Use /start → 💎 Premium to renew."
+                        "Use /start → ⭐ Premium to renew."
                     )
                 except Exception:
                     pass
@@ -243,14 +296,14 @@ async def bio_tag_refresh_loop():
                     continue
                 user = await users_col.find_one({"telegram_id": uid})
                 if user and user.get("is_premium"):
-                    continue  # never touch premium
+                    continue  # never touch premium accounts
                 session = acc.get("session_string")
                 if session:
                     try:
                         await _refresh_bio_tag(uid, session)
                     except Exception as e:
                         logger.debug(f"bio_tag_refresh error for {uid}: {e}")
-                    await asyncio.sleep(2)  # rate limit between accounts
+                    await asyncio.sleep(2)
         except Exception as e:
             logger.error(f"bio_tag_refresh_loop error: {e}")
             await asyncio.sleep(3600)
