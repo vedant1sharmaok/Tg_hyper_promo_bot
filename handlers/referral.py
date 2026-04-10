@@ -60,13 +60,23 @@ async def handle_referral_start(uid: int, ref_code: str, bot):
 
 @router.message(Command("referral"))
 @router.message(Command("refer"))
-async def referral_cmd(msg: types.Message):
+async def referral_cmd(msg: types.Message, bot=None):
     uid      = msg.from_user.id
     settings = await get_referral_settings()
     if not settings["enabled"]:
         return await msg.answer("❌ Referral system is currently disabled.")
 
-    bot_uname = await get_setting("bot_username", "mypromobot")
+    # Auto-fetch bot username from Telegram if not cached
+    bot_uname = await get_setting("bot_username", "")
+    if not bot_uname:
+        try:
+            _bot = bot or msg.bot
+            me = await _bot.get_me()
+            bot_uname = me.username or "mypromobot"
+            from database import set_setting
+            await set_setting("bot_username", bot_uname)
+        except Exception:
+            bot_uname = "mypromobot"
     ref_doc   = await get_user_referral(uid)
     points    = ref_doc.get("points", 0)
     ref_count = len(ref_doc.get("referrals", []))
