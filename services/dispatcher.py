@@ -5,6 +5,7 @@ from datetime import datetime
 from telethon import TelegramClient
 from telethon.sessions import StringSession
 from telethon.errors import FloodWaitError
+from telethon.tl.types import KeyboardButtonRow, KeyboardButtonUrl
 from config import API_ID, API_HASH
 from database import db
 
@@ -14,25 +15,13 @@ logs_col     = db.logs
 
 
 async def _download_media_bytes(file_id: str) -> bytes | None:
-    """
-    Download a file from Telegram using the Bot API file_id.
-    Returns raw bytes, or None on failure.
-
-    We use httpx (pure async, no bot instance needed) to call the
-    Bot API getFile + download endpoints directly.
-    Uses the BOT_TOKEN from config.
-    """
-    import os
-    import httpx
-
+    import os, httpx
     bot_token = os.getenv("BOT_TOKEN")
     if not bot_token:
         logger.error("BOT_TOKEN not set — cannot download media")
         return None
-
     try:
         async with httpx.AsyncClient(timeout=60) as client:
-            # Step 1: resolve file_id → file_path
             resp = await client.get(
                 f"https://api.telegram.org/bot{bot_token}/getFile",
                 params={"file_id": file_id},
@@ -41,50 +30,72 @@ async def _download_media_bytes(file_id: str) -> bytes | None:
             if not data.get("ok"):
                 logger.error(f"getFile failed for {file_id[:30]}: {data}")
                 return None
-
             file_path = data["result"]["file_path"]
-
-            # Step 2: download the actual bytes
             dl = await client.get(
                 f"https://api.telegram.org/file/bot{bot_token}/{file_path}"
             )
             return dl.content
-
     except Exception as e:
         logger.error(f"_download_media_bytes error: {e}")
         return None
 
 
+def _build_telethon_buttons(buttons: list[dict]):
+    """
+    Convert campaign button dicts to Telethon inline keyboard rows.
+    Each button: {"text": "...", "url": "...", "color": "green"}
+    Returns a list of KeyboardButtonRow for use in send_file/send_message.
+    """
+    if not buttons:
+        return None
+    rows = []
+    for btn in buttons:
+        text = btn.get("text", "Button")
+        url  = btn.get("url", "https://t.me/")
+        rows.append(KeyboardButtonRow(buttons=[KeyboardButtonUrl(text=text, url=url)]))
+    return rows
+
+
 async def dispatch_campaign(campaign):
     """
     Send a campaign to all its target groups using the assigned accounts.
-    Checks campaign status in DB before each group send — halts immediately
-    if status becomes 'paused' or 'stopped'.
 
-    Media handling: media_path stores the Bot API file_id. We download it
-    fresh to an in-memory BytesIO before each dispatch cycle so that Koyeb's
-    ephemeral filesystem (which resets on every redeploy) is never an issue.
+    Fixes applied:
+    - groups list validated before use — prevents 'list index out of range'
+    - media sent as correct original type with proper file extension
+    - buttons attached via Telethon KeyboardButtonRow (not Bot API)
+    - forward campaign uses stored forwarded_from + forwarded_msg_id directly
+    - auto-reply sent to the message that was just sent
+    - watermark re-checked on every account before sending
     """
-    groups       = campaign["target_groups"]
+    groups       = campaign.get("target_groups", [])
     text         = campaign.get("text", "")
-    media_id     = campaign.get("media_path")   # Bot API file_id or None
+    media_id     = campaign.get("media_path")
+    media_type   = campaign.get("media_type")
     account_ids  = campaign["accounts_used"]
     delay_group  = int(campaign.get("interval_between_groups", 10))
     delay_msg    = int(campaign.get("interval_between_messages", 15))
-    forward_from = campaign.get("forward_from")
     campaign_id  = campaign["_id"]
+    buttons      = campaign.get("buttons", [])
+    auto_reply_msg     = campaign.get("auto_reply_message", "")
+    auto_reply_enabled = campaign.get("auto_reply_enabled", False)
 
-    # ── Download media once per cycle into memory ─────────────────────────────
+    # Forward campaign fields — stored as separate fields, not re-parsed from URL
+    forwarded_from   = campaign.get("forwarded_from")   # channel username e.g. "mychannel"
+    forwarded_msg_id = campaign.get("forwarded_msg_id") # int message id
+
+    # Validate groups list — fixes "list index out of range"
+    if not groups or not isinstance(groups, list):
+        logger.warning(f"[{campaign['name']}] No valid target groups — skipping.")
+        return
+
+    # Download media once per cycle into memory
     media_bytes = None
-    if media_id and not forward_from:
-        # Strip any legacy local path prefix (e.g. "media_cache/AgAC...jpg")
-        # so old campaigns with a path also work
+    if media_id and not forwarded_from:
         raw_id = media_id
         if "/" in media_id:
-            # extract the file_id part from "media_cache/<file_id>.<ext>"
-            raw_id = media_id.rsplit("/", 1)[-1]   # "<file_id>.<ext>"
-            raw_id = raw_id.rsplit(".", 1)[0]       # "<file_id>"
-
+            raw_id = media_id.rsplit("/", 1)[-1]
+            raw_id = raw_id.rsplit(".", 1)[0]
         logger.info(f"[{campaign['name']}] Downloading media for this cycle...")
         media_bytes = await _download_media_bytes(raw_id)
         if media_bytes:
@@ -92,11 +103,12 @@ async def dispatch_campaign(campaign):
         else:
             logger.warning(f"[{campaign['name']}] Media download failed — will send text only")
 
-    # ── Resolve accounts ──────────────────────────────────────────────────────
+    # Build Telethon inline buttons once
+    tl_buttons = _build_telethon_buttons(buttons) if buttons else None
+
+    # Resolve accounts
     if account_ids == "/all":
-        accounts = await accounts_col.find(
-            {"owner_id": campaign["owner_id"]}
-        ).to_list(100)
+        accounts = await accounts_col.find({"owner_id": campaign["owner_id"]}).to_list(100)
     else:
         phones = (
             [p.strip() for p in account_ids.split(",") if p.strip()]
@@ -106,9 +118,7 @@ async def dispatch_campaign(campaign):
         if not phones:
             logger.warning(f"[{campaign['name']}] No valid account phones parsed.")
             return
-        accounts = await accounts_col.find(
-            {"phone": {"$in": phones}}
-        ).to_list(100)
+        accounts = await accounts_col.find({"phone": {"$in": phones}}).to_list(100)
 
     if not accounts:
         logger.warning(f"[{campaign['name']}] No accounts found in DB.")
@@ -117,19 +127,21 @@ async def dispatch_campaign(campaign):
     logger.info(f"[{campaign['name']}] Starting — {len(groups)} groups, {len(accounts)} accounts")
 
     for acc in accounts:
-        client = TelegramClient(
-            StringSession(acc["session_string"]), API_ID, API_HASH
-        )
+        client = TelegramClient(StringSession(acc["session_string"]), API_ID, API_HASH)
         try:
             await client.connect()
-
             if not await client.is_user_authorized():
                 logger.warning(f"[{campaign['name']}] Account {acc['phone']} not authorized, skipping.")
                 continue
 
-            for group in groups:
+            # Item 7: re-apply watermark before this account's send cycle
+            await _apply_account_watermark(client, campaign)
 
-                # ── Status check before every send ────────────────────────────
+            for group in groups:
+                if not group:
+                    continue
+
+                # Status check before every send — halts on pause/stop
                 current = await db.campaigns.find_one({"_id": campaign_id}, {"status": 1})
                 if not current:
                     logger.warning(f"[{campaign['name']}] Deleted mid-run, stopping.")
@@ -137,25 +149,58 @@ async def dispatch_campaign(campaign):
                 if current.get("status") in ("paused", "stopped"):
                     logger.info(f"[{campaign['name']}] Status '{current['status']}' — halting.")
                     return
-                # ─────────────────────────────────────────────────────────────
 
                 try:
-                    if forward_from:
-                        parts    = forward_from.strip("/").split("/")
-                        src_chat = parts[-2]
-                        msg_id   = int(parts[-1])
-                        await client.forward_messages(
-                            entity=group, messages=msg_id, from_peer=src_chat
+                    sent = None
+
+                    if forwarded_from and forwarded_msg_id:
+                        # Forward campaign: forward as-is using stored fields directly
+                        fwd_msgs = await client.forward_messages(
+                            entity=group,
+                            messages=int(forwarded_msg_id),
+                            from_peer=forwarded_from,
                         )
+                        # Auto-reply to the forwarded message
+                        if auto_reply_enabled and auto_reply_msg and fwd_msgs:
+                            fwd_id = fwd_msgs[0].id if isinstance(fwd_msgs, list) else fwd_msgs.id
+                            await asyncio.sleep(1)
+                            await client.send_message(group, auto_reply_msg, reply_to=fwd_id)
+
                     elif media_bytes:
-                        # Use a fresh BytesIO each send (Telethon consumes the stream)
-                        await client.send_file(
+                        # Send media as its correct original type
+                        ext_map = {
+                            "photo":     ".jpg",
+                            "video":     ".mp4",
+                            "animation": ".gif",
+                            "sticker":   ".webp",
+                            "audio":     ".mp3",
+                            "voice":     ".ogg",
+                            "document":  ".bin",
+                        }
+                        ext = ext_map.get(media_type or "photo", ".jpg")
+                        buf = io.BytesIO(media_bytes)
+                        buf.name = f"media{ext}"
+
+                        # force_document=True only for files that must not be re-compressed
+                        force_document = media_type in ("document", "audio", "voice")
+                        sent = await client.send_file(
                             group,
-                            io.BytesIO(media_bytes),
+                            buf,
                             caption=text,
+                            buttons=tl_buttons,
+                            force_document=force_document,
                         )
+                        if auto_reply_enabled and auto_reply_msg and sent:
+                            await asyncio.sleep(1)
+                            await client.send_message(group, auto_reply_msg, reply_to=sent.id)
+
                     else:
-                        await client.send_message(group, text)
+                        sent = await client.send_message(
+                            group, text, buttons=tl_buttons, link_preview=False
+                        )
+                        if auto_reply_enabled and auto_reply_msg and sent:
+                            await asyncio.sleep(1)
+                            await client.send_message(group, auto_reply_msg, reply_to=sent.id)
 
                     await logs_col.insert_one({
                         "campaign":      campaign["name"],
@@ -200,3 +245,32 @@ async def dispatch_campaign(campaign):
                 await client.disconnect()
             except Exception:
                 pass
+
+
+async def _apply_account_watermark(client, campaign):
+    """
+    Item 7: Before each account's send cycle, verify and re-apply the
+    bot username + updates channel username into the account bio.
+    Only runs if the campaign has watermark settings configured.
+    """
+    try:
+        bot_uname     = campaign.get("watermark_bot_username", "")
+        updates_uname = campaign.get("watermark_updates_channel", "")
+        if not bot_uname and not updates_uname:
+            return
+
+        from telethon.tl.functions.account import UpdateProfileRequest
+        me  = await client.get_me()
+        bio = me.about or ""
+
+        new_bio = bio
+        if bot_uname and f"@{bot_uname}" not in bio:
+            new_bio = f"{bio} @{bot_uname}".strip()
+        if updates_uname and f"@{updates_uname}" not in new_bio:
+            new_bio = f"{new_bio} @{updates_uname}".strip()
+
+        if new_bio != bio:
+            await client(UpdateProfileRequest(about=new_bio[:70]))
+            logger.info(f"Watermark applied to account {me.phone}")
+    except Exception as e:
+        logger.warning(f"Watermark apply failed: {e}")
