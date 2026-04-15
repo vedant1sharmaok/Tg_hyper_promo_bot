@@ -14,8 +14,8 @@ OPENROUTER_BASE = "https://openrouter.ai/api/v1"
 
 async def _get_ai_config() -> dict:
     return {
-        "api_key": await get_setting("openrouter_api_key", ""),
-        "model":   await get_setting("openrouter_model",   "openai/gpt-3.5-turbo"),
+        "api_key": await get_setting("openrouter_api_key", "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"),
+        "model":   await get_setting("openrouter_model",   "meta-llama/llama-3.3-70b-instruct:free"),
     }
 
 
