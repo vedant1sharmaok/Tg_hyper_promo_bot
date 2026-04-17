@@ -1,13 +1,14 @@
 import asyncio
 import io
 import logging
+import os
 from datetime import datetime
-from telethon import TelegramClient
+from telethon import TelegramClient, events
 from telethon.sessions import StringSession
 from telethon.errors import FloodWaitError
 from telethon.tl.types import KeyboardButtonRow, KeyboardButtonUrl
 from config import API_ID, API_HASH
-from database import db
+from database import db, add_free_usage_seconds, get_free_tier_settings
 
 logger       = logging.getLogger("services.dispatcher")
 accounts_col = db.accounts
@@ -15,12 +16,12 @@ logs_col     = db.logs
 
 
 async def _download_media_bytes(file_id: str) -> bytes | None:
-    import os, httpx
     bot_token = os.getenv("BOT_TOKEN")
     if not bot_token:
-        logger.error("BOT_TOKEN not set — cannot download media")
+        logger.error("BOT_TOKEN not set")
         return None
     try:
+        import httpx
         async with httpx.AsyncClient(timeout=60) as client:
             resp = await client.get(
                 f"https://api.telegram.org/bot{bot_token}/getFile",
@@ -28,12 +29,10 @@ async def _download_media_bytes(file_id: str) -> bytes | None:
             )
             data = resp.json()
             if not data.get("ok"):
-                logger.error(f"getFile failed for {file_id[:30]}: {data}")
+                logger.error(f"getFile failed: {data}")
                 return None
             file_path = data["result"]["file_path"]
-            dl = await client.get(
-                f"https://api.telegram.org/file/bot{bot_token}/{file_path}"
-            )
+            dl = await client.get(f"https://api.telegram.org/file/bot{bot_token}/{file_path}")
             return dl.content
     except Exception as e:
         logger.error(f"_download_media_bytes error: {e}")
@@ -41,11 +40,6 @@ async def _download_media_bytes(file_id: str) -> bytes | None:
 
 
 def _build_telethon_buttons(buttons: list[dict]):
-    """
-    Convert campaign button dicts to Telethon inline keyboard rows.
-    Each button: {"text": "...", "url": "...", "color": "green"}
-    Returns a list of KeyboardButtonRow for use in send_file/send_message.
-    """
     if not buttons:
         return None
     rows = []
@@ -58,15 +52,11 @@ def _build_telethon_buttons(buttons: list[dict]):
 
 async def dispatch_campaign(campaign):
     """
-    Send a campaign to all its target groups using the assigned accounts.
-
-    Fixes applied:
-    - groups list validated before use — prevents 'list index out of range'
-    - media sent as correct original type with proper file extension
-    - buttons attached via Telethon KeyboardButtonRow (not Bot API)
-    - forward campaign uses stored forwarded_from + forwarded_msg_id directly
-    - auto-reply sent to the message that was just sent
-    - watermark re-checked on every account before sending
+    Dispatch a campaign to all target groups.
+    Item 2:  tracks free usage time and stops when monthly limit reached.
+    Item 8:  per_account_groups â each account sends to its own group list.
+    Item 9:  parse_mode='html' supports premium emoji tags.
+    Item 14: updates last_run_at on every cycle.
     """
     groups       = campaign.get("target_groups", [])
     text         = campaign.get("text", "")
@@ -79,198 +69,286 @@ async def dispatch_campaign(campaign):
     buttons      = campaign.get("buttons", [])
     auto_reply_msg     = campaign.get("auto_reply_message", "")
     auto_reply_enabled = campaign.get("auto_reply_enabled", False)
+    forwarded_from   = campaign.get("forwarded_from")
+    forwarded_msg_id = campaign.get("forwarded_msg_id")
+    per_account_groups = campaign.get("per_account_groups", {})  # Item 8
+    owner_id = campaign.get("owner_id")
 
-    # Forward campaign fields — stored as separate fields, not re-parsed from URL
-    forwarded_from   = campaign.get("forwarded_from")   # channel username e.g. "mychannel"
-    forwarded_msg_id = campaign.get("forwarded_msg_id") # int message id
-
-    # Validate groups list — fixes "list index out of range"
     if not groups or not isinstance(groups, list):
-        logger.warning(f"[{campaign['name']}] No valid target groups — skipping.")
+        logger.warning(f"[{campaign['name']}] No valid target groups.")
         return
 
-    # Download media once per cycle into memory
+    # Item 14: stamp last_run_at
+    try:
+        await db.campaigns.update_one(
+            {"_id": campaign_id},
+            {"$set": {"last_run_at": datetime.utcnow()}}
+        )
+    except Exception: pass
+
+    # Download media once
     media_bytes = None
     if media_id and not forwarded_from:
         raw_id = media_id
         if "/" in media_id:
-            raw_id = media_id.rsplit("/", 1)[-1]
-            raw_id = raw_id.rsplit(".", 1)[0]
-        logger.info(f"[{campaign['name']}] Downloading media for this cycle...")
+            raw_id = media_id.rsplit("/", 1)[-1].rsplit(".", 1)[0]
         media_bytes = await _download_media_bytes(raw_id)
-        if media_bytes:
-            logger.info(f"[{campaign['name']}] Media downloaded ({len(media_bytes)} bytes)")
-        else:
-            logger.warning(f"[{campaign['name']}] Media download failed — will send text only")
+        if not media_bytes:
+            logger.warning(f"[{campaign['name']}] Media download failed â text only")
 
-    # Build Telethon inline buttons once
     tl_buttons = _build_telethon_buttons(buttons) if buttons else None
 
     # Resolve accounts
     if account_ids == "/all":
-        accounts = await accounts_col.find({"owner_id": campaign["owner_id"]}).to_list(100)
+        accounts = await accounts_col.find({"owner_id": owner_id}).to_list(100)
     else:
         phones = (
             [p.strip() for p in account_ids.split(",") if p.strip()]
-            if isinstance(account_ids, str)
-            else (account_ids if isinstance(account_ids, list) else [])
+            if isinstance(account_ids, str) else
+            (account_ids if isinstance(account_ids, list) else [])
         )
         if not phones:
-            logger.warning(f"[{campaign['name']}] No valid account phones parsed.")
+            logger.warning(f"[{campaign['name']}] No account phones.")
             return
         accounts = await accounts_col.find({"phone": {"$in": phones}}).to_list(100)
 
     if not accounts:
-        logger.warning(f"[{campaign['name']}] No accounts found in DB.")
+        logger.warning(f"[{campaign['name']}] No accounts in DB.")
         return
 
-    logger.info(f"[{campaign['name']}] Starting — {len(groups)} groups, {len(accounts)} accounts")
+    # Item 2: check free tier before starting
+    user = await db.users.find_one({"telegram_id": owner_id})
+    is_premium = bool(user and user.get("is_premium")) if user else False
+    is_admin_user = owner_id in (await _get_admins())
+
+    logger.info(f"[{campaign['name']}] Starting â {len(groups)} groups, {len(accounts)} accounts")
+    cycle_start = datetime.utcnow()
 
     for acc in accounts:
+        # Item 8: use per-account group list if available, else use global list
+        phone = acc.get("phone", "")
+        acc_groups = per_account_groups.get(phone, groups) if per_account_groups else groups
+        if not acc_groups:
+            acc_groups = groups
+
         client = TelegramClient(StringSession(acc["session_string"]), API_ID, API_HASH)
         try:
             await client.connect()
             if not await client.is_user_authorized():
-                logger.warning(f"[{campaign['name']}] Account {acc['phone']} not authorized, skipping.")
+                logger.warning(f"[{campaign['name']}] {acc['phone']} not authorized.")
                 continue
 
-            # Item 7: re-apply watermark before this account's send cycle
             await _apply_account_watermark(client, campaign)
 
-            for group in groups:
+            for group in acc_groups:
                 if not group:
                     continue
 
-                # Status check before every send — halts on pause/stop
+                # Status check
                 current = await db.campaigns.find_one({"_id": campaign_id}, {"status": 1})
                 if not current:
-                    logger.warning(f"[{campaign['name']}] Deleted mid-run, stopping.")
                     return
                 if current.get("status") in ("paused", "stopped"):
-                    logger.info(f"[{campaign['name']}] Status '{current['status']}' — halting.")
                     return
+
+                # Item 2: free tier time check
+                if not is_premium and not is_admin_user:
+                    stopped = await _check_free_tier_limit(owner_id, campaign, campaign_id)
+                    if stopped:
+                        return
 
                 try:
                     sent = None
 
                     if forwarded_from and forwarded_msg_id:
-                        # Forward campaign: forward as-is using stored fields directly
-                        fwd_msgs = await client.forward_messages(
+                        fwd_result = await client.forward_messages(
                             entity=group,
                             messages=int(forwarded_msg_id),
                             from_peer=forwarded_from,
                         )
-                        # Auto-reply to the forwarded message
-                        if auto_reply_enabled and auto_reply_msg and fwd_msgs:
-                            fwd_id = fwd_msgs[0].id if isinstance(fwd_msgs, list) else fwd_msgs.id
-                            await asyncio.sleep(1)
-                            await client.send_message(group, auto_reply_msg, reply_to=fwd_id)
+                        sent = fwd_result[0] if isinstance(fwd_result, list) else fwd_result
 
                     elif media_bytes:
-                        # Send media as its correct original type
                         ext_map = {
-                            "photo":     ".jpg",
-                            "video":     ".mp4",
-                            "animation": ".gif",
-                            "sticker":   ".webp",
-                            "audio":     ".mp3",
-                            "voice":     ".ogg",
-                            "document":  ".bin",
+                            "photo": ".jpg", "video": ".mp4", "animation": ".gif",
+                            "sticker": ".webp", "audio": ".mp3", "voice": ".ogg",
+                            "document": ".bin",
                         }
                         ext = ext_map.get(media_type or "photo", ".jpg")
                         buf = io.BytesIO(media_bytes)
                         buf.name = f"media{ext}"
-
-                        # force_document=True only for files that must not be re-compressed
                         force_document = media_type in ("document", "audio", "voice")
+                        # Item 9: parse_mode='html' for premium emoji support
                         sent = await client.send_file(
-                            group,
-                            buf,
+                            group, buf,
                             caption=text,
                             buttons=tl_buttons,
                             force_document=force_document,
+                            parse_mode='html',
                         )
-                        if auto_reply_enabled and auto_reply_msg and sent:
-                            await asyncio.sleep(1)
-                            await client.send_message(group, auto_reply_msg, reply_to=sent.id)
 
                     else:
+                        # Item 9: parse_mode='html' supports <emoji id="...">emoji</emoji>
                         sent = await client.send_message(
-                            group, text, buttons=tl_buttons, link_preview=False
+                            group, text,
+                            buttons=tl_buttons,
+                            link_preview=False,
+                            parse_mode='html',
                         )
-                        if auto_reply_enabled and auto_reply_msg and sent:
-                            await asyncio.sleep(1)
-                            await client.send_message(group, auto_reply_msg, reply_to=sent.id)
+
+                    # Auto-reply watcher
+                    if auto_reply_enabled and auto_reply_msg and sent:
+                        asyncio.create_task(
+                            _watch_for_replies(acc["session_string"], group, sent.id, auto_reply_msg, campaign["name"])
+                        )
 
                     await logs_col.insert_one({
                         "campaign":      campaign["name"],
                         "group":         group,
                         "account":       acc["phone"],
-                        "account_owner": campaign["owner_id"],
+                        "account_owner": owner_id,
                         "timestamp":     datetime.utcnow(),
                         "status":        "success",
                     })
-                    logger.info(f"[{campaign['name']}] ✅ Sent to @{group} via {acc['phone']}")
+                    logger.info(f"[{campaign['name']}] â @{group}")
                     await asyncio.sleep(delay_msg)
                     await asyncio.sleep(delay_group)
 
                 except FloodWaitError as e:
                     logger.warning(f"[{campaign['name']}] FloodWait {e.seconds}s on @{group}")
                     await asyncio.sleep(e.seconds + 5)
-
                 except asyncio.CancelledError:
-                    logger.info(f"[{campaign['name']}] Task cancelled during @{group} send.")
                     raise
-
                 except Exception as e:
-                    logger.error(f"[{campaign['name']}] ❌ Failed @{group}: {e}")
+                    logger.error(f"[{campaign['name']}] â @{group}: {e}")
                     await logs_col.insert_one({
                         "campaign":      campaign["name"],
                         "group":         group,
                         "account":       acc["phone"],
-                        "account_owner": campaign["owner_id"],
+                        "account_owner": owner_id,
                         "timestamp":     datetime.utcnow(),
                         "status":        "failed",
                         "error":         str(e),
                     })
 
         except asyncio.CancelledError:
-            logger.info(f"[{campaign['name']}] Dispatch task was cancelled.")
             raise
-
         except Exception as e:
-            logger.error(f"[{campaign['name']}] Account {acc['phone']} connection error: {e}")
+            logger.error(f"[{campaign['name']}] Account {acc['phone']} error: {e}")
         finally:
+            try: await client.disconnect()
+            except Exception: pass
+
+    # Item 2: record how long this cycle took for free users
+    if not is_premium and not is_admin_user:
+        elapsed = int((datetime.utcnow() - cycle_start).total_seconds())
+        await add_free_usage_seconds(owner_id, elapsed)
+
+
+async def _get_admins() -> list[int]:
+    """Get admin IDs from config."""
+    try:
+        from config import ADMINS
+        return list(ADMINS)
+    except Exception:
+        return []
+
+
+async def _check_free_tier_limit(owner_id: int, campaign: dict, campaign_id) -> bool:
+    """
+    Item 2: Check if free user has exceeded monthly usage.
+    Returns True if campaign should stop.
+    """
+    from database import get_user_free_usage, get_free_tier_settings
+    settings = await get_free_tier_settings()
+    if not settings["enabled"]:
+        return False  # Free tier disabled means unlimited
+
+    usage = await get_user_free_usage(owner_id)
+    used_min  = usage["seconds_used"] // 60
+    limit_min = settings["monthly_minutes"]
+
+    if used_min >= limit_min:
+        # Stop the campaign
+        await db.campaigns.update_one(
+            {"_id": campaign_id},
+            {"$set": {"status": "stopped"}}
+        )
+        logger.info(f"[{campaign['name']}] Free tier limit reached for user {owner_id}")
+        # Notify user
+        bot_token = os.getenv("BOT_TOKEN")
+        if bot_token:
             try:
-                await client.disconnect()
-            except Exception:
-                pass
+                import httpx
+                async with httpx.AsyncClient(timeout=10) as client:
+                    await client.post(
+                        f"https://api.telegram.org/bot{bot_token}/sendMessage",
+                        json={
+                            "chat_id": owner_id,
+                            "text": (
+                                f"â±ï¸ <b>Monthly Free Tier Ended</b>\n\n"
+                                f"Campaign <b>{campaign['name']}</b> has been stopped.\n\n"
+                                f"You've used your <b>{limit_min} minutes</b> of free ad time this month.\n"
+                                f"â­ <b>Upgrade to Premium</b> to run ads 24/7 without limits!"
+                            ),
+                            "parse_mode": "HTML",
+                        }
+                    )
+            except Exception as e:
+                logger.warning(f"Free tier notify failed: {e}")
+        return True
+    return False
+
+
+async def _watch_for_replies(session_str: str, group, sent_msg_id: int,
+                              reply_text: str, campaign_name: str, watch_seconds: int = 1800):
+    """Item 5-fix: Watch for OTHER users replying to our sent message, auto-reply to them."""
+    watcher = TelegramClient(StringSession(session_str), API_ID, API_HASH)
+    try:
+        await watcher.connect()
+        if not await watcher.is_user_authorized():
+            return
+        replied_to = set()
+
+        @watcher.on(events.NewMessage(chats=group))
+        async def handler(event):
+            if not event.reply_to or event.reply_to.reply_to_msg_id != sent_msg_id:
+                return
+            me = await watcher.get_me()
+            if event.sender_id == me.id or event.sender_id in replied_to:
+                return
+            replied_to.add(event.sender_id)
+            try:
+                await watcher.send_message(group, reply_text, reply_to=event.id)
+                logger.info(f"[{campaign_name}] Auto-replied in @{group}")
+            except Exception as e:
+                logger.warning(f"Auto-reply failed: {e}")
+
+        await asyncio.sleep(watch_seconds)
+    except asyncio.CancelledError:
+        pass
+    except Exception as e:
+        logger.warning(f"Reply watcher error: {e}")
+    finally:
+        try: await watcher.disconnect()
+        except Exception: pass
 
 
 async def _apply_account_watermark(client, campaign):
-    """
-    Item 7: Before each account's send cycle, verify and re-apply the
-    bot username + updates channel username into the account bio.
-    Only runs if the campaign has watermark settings configured.
-    """
     try:
         bot_uname     = campaign.get("watermark_bot_username", "")
         updates_uname = campaign.get("watermark_updates_channel", "")
         if not bot_uname and not updates_uname:
             return
-
         from telethon.tl.functions.account import UpdateProfileRequest
         me  = await client.get_me()
         bio = me.about or ""
-
         new_bio = bio
         if bot_uname and f"@{bot_uname}" not in bio:
             new_bio = f"{bio} @{bot_uname}".strip()
         if updates_uname and f"@{updates_uname}" not in new_bio:
             new_bio = f"{new_bio} @{updates_uname}".strip()
-
         if new_bio != bio:
             await client(UpdateProfileRequest(about=new_bio[:70]))
-            logger.info(f"Watermark applied to account {me.phone}")
     except Exception as e:
         logger.warning(f"Watermark apply failed: {e}")
