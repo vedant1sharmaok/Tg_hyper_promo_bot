@@ -186,7 +186,12 @@ async def step_text(msg: types.Message, state: FSMContext):
     await state.set_state(CampaignWizard.buttons)
     b = InlineKeyboardBuilder()
     b.row(InlineKeyboardButton(text="⏭️ Skip Buttons", callback_data="buttons_skip"))
-    await msg.answer(f"Step 3 — {BUTTON_INSTRUCTIONS}", reply_markup=b.as_markup())
+    emoji_note = (
+        "\n\n💎 <b>Premium Emoji tip:</b> You can use custom emoji in your message text.\n"
+        "Format: <code>&lt;emoji id=\"EMOJI_ID\"&gt;🔥&lt;/emoji&gt;</code>\n"
+        "Get emoji IDs from any Telegram sticker pack."
+    )
+    await msg.answer(f"Step 3 — {BUTTON_INSTRUCTIONS}{emoji_note}", reply_markup=b.as_markup())
 
 @router.callback_query(F.data == "buttons_skip", CampaignWizard.buttons)
 async def buttons_skip_cb(call: types.CallbackQuery, state: FSMContext):
@@ -215,18 +220,40 @@ async def media_skip(call: types.CallbackQuery, state: FSMContext):
     await state.update_data(media=None, media_type=None)
     await _ask_groups(call.message, state)
 
+MAX_MEDIA_BYTES = 1_572_864  # 1.5 MB
+
 @router.message(CampaignWizard.media)
 async def step_media(msg: types.Message, state: FSMContext):
-    fid = mtype = None
-    if msg.photo:       fid, mtype = msg.photo[-1].file_id, "photo"
-    elif msg.video:     fid, mtype = msg.video.file_id,     "video"
-    elif msg.animation: fid, mtype = msg.animation.file_id, "animation"
-    elif msg.sticker:   fid, mtype = msg.sticker.file_id,   "sticker"
-    elif msg.audio:     fid, mtype = msg.audio.file_id,     "audio"
-    elif msg.voice:     fid, mtype = msg.voice.file_id,     "voice"
-    elif msg.document:  fid, mtype = msg.document.file_id,  "document"
+    fid = mtype = file_size = None
+    if msg.photo:
+        fid, mtype = msg.photo[-1].file_id, "photo"
+        file_size = msg.photo[-1].file_size
+    elif msg.video:
+        fid, mtype, file_size = msg.video.file_id, "video", msg.video.file_size
+    elif msg.animation:
+        fid, mtype, file_size = msg.animation.file_id, "animation", msg.animation.file_size
+    elif msg.sticker:
+        fid, mtype, file_size = msg.sticker.file_id, "sticker", (msg.sticker.file_size or 0)
+    elif msg.audio:
+        fid, mtype, file_size = msg.audio.file_id, "audio", msg.audio.file_size
+    elif msg.voice:
+        fid, mtype, file_size = msg.voice.file_id, "voice", msg.voice.file_size
+    elif msg.document:
+        fid, mtype, file_size = msg.document.file_id, "document", msg.document.file_size
     else:
         await msg.answer("⚠️ Unsupported media. Send photo/video/sticker/GIF/audio or tap Skip.")
+        return
+    # Item 8: 1.5 MB size limit
+    if file_size and file_size > MAX_MEDIA_BYTES:
+        size_mb = file_size / (1024 * 1024)
+        await msg.answer(
+            f"❌ <b>File too large ({size_mb:.1f} MB)</b>
+
+"
+            f"Maximum allowed size is <b>1.5 MB</b>.
+"
+            f"Please compress your file and try again, or tap <b>Skip Media</b>."
+        )
         return
     await state.update_data(media=fid, media_type=mtype)
     await msg.answer(f"✅ {mtype} saved.")
@@ -350,14 +377,27 @@ async def step_repeat_interval(msg: types.Message, state: FSMContext):
     except ValueError:
         await msg.answer("⚠️ Enter 0 or more:"); return
     await state.update_data(repeat_interval=ri)
-    # Item 8: ask auto-reply
+    data = await state.get_data()
+    uid  = data.get("_uid") or msg.from_user.id
+    # Issue 5: auto-reply is a premium-only feature
+    user = await users_col.find_one({"telegram_id": uid})
+    is_premium = bool(user and user.get("is_premium")) or uid in ADMINS
+    if not is_premium:
+        # Skip auto-reply step for free users
+        await state.update_data(auto_reply_message="", auto_reply_enabled=False)
+        await _finish_campaign(msg, state)
+        return
     await state.set_state(CampaignWizard.auto_reply)
     b = InlineKeyboardBuilder()
     b.row(InlineKeyboardButton(text="⏭️ Skip — No Auto-Reply", callback_data="auto_reply_skip"))
     await msg.answer(
-        "Step 10 — <b>Auto-Reply</b> (optional)\n\n"
-        "When someone replies to your campaign message in a group, "
-        "the bot will automatically send this reply.\n\n"
+        "Step 10 — 💎 <b>Auto-Reply</b> (Premium Feature)
+
+"
+        "When other users <b>reply to your campaign message</b> in a group, "
+        "this account will automatically reply to them with your set text.
+
+"
         "Send your auto-reply text, or tap <b>Skip</b>:",
         reply_markup=b.as_markup()
     )
@@ -491,72 +531,60 @@ def _extract_media_type(m):
 @router.message(LinkImportState.waiting_name)
 async def link_name_step(msg: types.Message, state: FSMContext):
     await state.update_data(name=msg.text.strip())
-    # Item 11: NO button step for forward campaigns — go straight to groups
-    await _ask_link_groups(msg, state)
+    # Item 8: Ask accounts FIRST, then fetch groups per account
+    data = await state.get_data()
+    uid  = data.get("_uid") or msg.from_user.id
+    accounts = await get_user_accounts(uid)
+    if not accounts:
+        b = InlineKeyboardBuilder()
+        b.row(InlineKeyboardButton(text="👤 Add Account", callback_data="menu_accounts"))
+        await msg.answer("❌ No accounts linked. Add one first.", reply_markup=b.as_markup())
+        await state.clear(); return
+    await state.update_data(selected_phones=[], all_accounts=accounts)
+    await state.set_state(LinkImportState.waiting_accounts)
+    await msg.answer(
+        "Step 3 — Choose <b>accounts</b> to use for this campaign:
+"
+        "<i>Groups will be fetched per-account separately.</i>",
+        reply_markup=account_picker_keyboard(accounts, [])
+    )
 
 async def _ask_link_groups(msg, state):
     await state.set_state(LinkImportState.waiting_groups)
     b = InlineKeyboardBuilder()
-    b.row(InlineKeyboardButton(text="📋 All Joined Groups", callback_data="groups_all"))
+    b.row(InlineKeyboardButton(text="📋 All Joined Groups", callback_data="link_groups_all_cb"))
     await msg.answer(
-        "Step 3 — Enter group usernames (comma/newline):\n<code>@group1, @group2</code>\n\nOr tap All Joined Groups:",
+        "Step 4 — Enter group usernames (comma/newline):\n<code>@group1, @group2</code>\n\nOr tap All Joined Groups:",
         reply_markup=b.as_markup()
     )
 
-# Item 12: "fetching" wait message for forward campaign groups_all too
-@router.callback_query(F.data == "groups_all", LinkImportState.waiting_groups)
+# Manual group entry fallback for forward campaign
+@router.callback_query(F.data == "link_groups_all_cb", LinkImportState.waiting_groups)
 async def link_groups_all(call: types.CallbackQuery, state: FSMContext):
+    # This path is manual entry fallback — accounts already selected, fetch their groups
     await safe_answer(call)
-    wait_msg = await call.message.answer(
-        "⏳ <b>Fetching your joined groups...</b>\n\nPlease wait, this may take a few seconds."
-    )
-    from services.group_scraper import fetch_joined_public_groups
     data     = await state.get_data()
-    uid      = data.get("_uid") or call.from_user.id
-    accounts = await get_user_accounts(uid)
-    if not accounts:
-        try: await wait_msg.delete()
-        except Exception: pass
-        await call.message.answer("❌ No accounts linked."); await state.clear(); return
-    all_groups = []
-    for acc in accounts:
-        try:
-            gs = await fetch_joined_public_groups(acc["session_string"])
-            all_groups.extend(gs)
-        except Exception:
-            pass
-    all_groups = list(dict.fromkeys(g.lstrip("@") for g in all_groups if g))
-    try: await wait_msg.delete()
-    except Exception: pass
-    if not all_groups:
-        await call.message.answer("⚠️ No joined groups found. Enter manually."); return
-    await state.update_data(groups=all_groups, selected_phones=[], all_accounts=accounts)
-    await state.set_state(LinkImportState.waiting_accounts)
-    await call.message.answer(
-        f"✅ <b>{len(all_groups)} joined groups found!</b>\n\nChoose accounts to send from:",
-        reply_markup=account_picker_keyboard(accounts, [])
-    )
+    accounts = data.get("all_accounts", [])
+    await _fetch_per_account_groups(call.message, state, accounts)
 
 @router.message(LinkImportState.waiting_groups)
 async def link_groups_step(msg: types.Message, state: FSMContext):
     raw    = msg.text.replace("\n", ",")
     groups = [g.strip().lstrip("@") for g in raw.split(",") if g.strip()]
     if not groups: await msg.answer("⚠️ Enter at least one group."); return
-    data     = await state.get_data()
-    uid      = data.get("_uid") or msg.from_user.id
-    accounts = await get_user_accounts(uid)
-    if not accounts: await msg.answer("❌ No accounts linked."); await state.clear(); return
-    await state.update_data(groups=groups, selected_phones=[], all_accounts=accounts)
-    await state.set_state(LinkImportState.waiting_accounts)
-    await msg.answer("Choose accounts:", reply_markup=account_picker_keyboard(accounts, []))
+    data = await state.get_data()
+    await state.update_data(groups=groups)
+    await state.set_state(LinkImportState.waiting_delay_groups)
+    await msg.answer("Step 4 — Delay between groups (seconds):")
 
 @router.callback_query(F.data == "acc_all", LinkImportState.waiting_accounts)
 async def link_acc_all(call: types.CallbackQuery, state: FSMContext):
     await safe_answer(call, "✅ All accounts selected")
-    await state.update_data(accounts_used="/all")
-    await state.set_state(LinkImportState.waiting_delay_groups)
-    try: await call.message.edit_text("Step 4 — Delay between groups (seconds):")
-    except Exception: pass
+    data     = await state.get_data()
+    accounts = data.get("all_accounts", [])
+    all_phones = [a["phone"] for a in accounts]
+    await state.update_data(accounts_used="/all", selected_phones=all_phones)
+    await _fetch_per_account_groups(call.message, state, accounts)
 
 @router.callback_query(F.data == "acc_confirm", LinkImportState.waiting_accounts)
 async def link_acc_confirm(call: types.CallbackQuery, state: FSMContext):
@@ -565,9 +593,46 @@ async def link_acc_confirm(call: types.CallbackQuery, state: FSMContext):
     if not sel: await safe_answer(call, "⚠️ Select at least one.", alert=True); return
     await safe_answer(call, f"✅ {len(sel)} confirmed")
     await state.update_data(accounts_used=",".join(sel))
-    await state.set_state(LinkImportState.waiting_delay_groups)
-    try: await call.message.edit_text("Step 4 — Delay between groups (seconds):")
+    accounts = [a for a in data.get("all_accounts", []) if a["phone"] in sel]
+    await _fetch_per_account_groups(call.message, state, accounts)
+
+async def _fetch_per_account_groups(msg, state: FSMContext, accounts: list):
+    """Item 8: fetch joined groups per account separately. Stores {phone: [groups]} map."""
+    from services.group_scraper import fetch_joined_public_groups
+    wait_msg = await msg.answer("⏳ <b>Fetching joined groups per account...</b>\n\nPlease wait.")
+    per_account_groups = {}
+    all_groups_flat = []
+    for acc in accounts:
+        phone = acc["phone"]
+        try:
+            gs = await fetch_joined_public_groups(acc["session_string"])
+            cleaned = [g.lstrip("@") for g in gs if g]
+            per_account_groups[phone] = cleaned
+            all_groups_flat.extend(cleaned)
+        except Exception as e:
+            logger.warning(f"Group fetch failed for {phone}: {e}")
+            per_account_groups[phone] = []
+    try: await wait_msg.delete()
     except Exception: pass
+    if not all_groups_flat:
+        await msg.answer("⚠️ No joined groups found. Enter them manually.")
+        await _ask_link_groups(msg, state); return
+    # Deduplicate flat list for display
+    unique = list(dict.fromkeys(all_groups_flat))
+    await state.update_data(groups=unique, per_account_groups=per_account_groups)
+    await state.set_state(LinkImportState.waiting_delay_groups)
+    summary = "\n".join(
+        f"  📱 {phone}: {len(gs)} groups" for phone, gs in per_account_groups.items()
+    )
+    try:
+        await msg.edit_text(
+            f"✅ <b>Groups fetched per account!</b>\n\n{summary}\n\n"
+            f"Step 4 — Delay between groups (seconds):"
+        )
+    except Exception:
+        await msg.answer(
+            f"✅ Groups fetched.\n{summary}\n\nStep 4 — Delay between groups (seconds):"
+        )
 
 @router.callback_query(F.data.startswith("acc_toggle:"), LinkImportState.waiting_accounts)
 async def link_acc_toggle(call: types.CallbackQuery, state: FSMContext):
@@ -603,14 +668,25 @@ async def link_repeat(msg: types.Message, state: FSMContext):
     except Exception:
         await msg.answer("⚠️ Enter 0 or more:"); return
     await state.update_data(repeat_interval=ri)
-    # Item 8: ask auto-reply for forward campaigns too
+    data = await state.get_data()
+    uid  = data.get("_uid") or msg.from_user.id
+    user = await users_col.find_one({"telegram_id": uid})
+    is_premium = bool(user and user.get("is_premium")) or uid in ADMINS
+    if not is_premium:
+        await state.update_data(auto_reply_message="", auto_reply_enabled=False)
+        await _finish_link_campaign(msg, state)
+        return
     await state.set_state(LinkImportState.waiting_auto_reply)
     b = InlineKeyboardBuilder()
     b.row(InlineKeyboardButton(text="⏭️ Skip — No Auto-Reply", callback_data="link_auto_reply_skip"))
     await msg.answer(
-        "Step 7 — <b>Auto-Reply</b> (optional)\n\n"
-        "When someone replies to your forwarded post in a group, "
-        "the bot will automatically send this reply.\n\n"
+        "Step 7 — 💎 <b>Auto-Reply</b> (Premium Feature)
+
+"
+        "When other users <b>reply to your forwarded post</b> in a group, "
+        "this account will automatically reply to them.
+
+"
         "Send your auto-reply text, or tap <b>Skip</b>:",
         reply_markup=b.as_markup()
     )
@@ -648,11 +724,12 @@ async def _finish_link_campaign(msg, state: FSMContext):
         forwarded_from=data.get("forwarded_from"),
         forwarded_msg_id=data.get("forwarded_msg_id"),
         media_type=data.get("forward_media_type"),
-        buttons=[],  # Item 11: no buttons on forward campaigns
+        buttons=[],  # no buttons on forward campaigns
         auto_reply_message=data.get("auto_reply_message", ""),
         auto_reply_enabled=data.get("auto_reply_enabled", False),
         watermark_bot_username=bot_wm,
         watermark_updates_channel=updates_wm,
+        per_account_groups=data.get("per_account_groups", {}),  # Item 8
     )
     ar_lbl = "✅ ON" if data.get("auto_reply_enabled") else "❌ OFF"
     await msg.answer(
