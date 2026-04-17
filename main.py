@@ -35,14 +35,12 @@ dp  = Dispatcher(storage=MemoryStorage())
 # ── Item 10: Ban check middleware ─────────────────────────────────────────────
 
 class BanCheckMiddleware(BaseMiddleware):
-    """Block all updates from banned users before any handler runs."""
     async def __call__(
         self,
         handler: Callable[[Update, dict[str, Any]], Awaitable[Any]],
         event: Update,
         data: dict[str, Any],
     ) -> Any:
-        # Get user id from whatever update type this is
         uid = None
         try:
             if hasattr(event, "message") and event.message:
@@ -61,16 +59,11 @@ class BanCheckMiddleware(BaseMiddleware):
                 try:
                     user = await users_col.find_one({"telegram_id": uid}, {"is_banned": 1})
                     if user and user.get("is_banned"):
-                        # Try to notify once, then silently drop
                         try:
-                            _bot = data.get("bot") or bot
-                            await _bot.send_message(
-                                uid,
-                                "🚫 You have been banned from using this bot."
-                            )
+                            await bot.send_message(uid, "🚫 You have been banned from using this bot.")
                         except Exception:
                             pass
-                        return  # drop the update entirely
+                        return
                 except Exception:
                     pass
 
@@ -78,7 +71,7 @@ class BanCheckMiddleware(BaseMiddleware):
 
 dp.update.outer_middleware(BanCheckMiddleware())
 
-# ── Handlers ──────────────────────────────────────────────────────────────────
+# ── Register handlers ─────────────────────────────────────────────────────────
 
 logger.info("Loading handlers...")
 try:
@@ -93,6 +86,9 @@ try:
     from handlers.import_export  import router as import_export_router
     from handlers.session_backup import router as session_backup_router
     from handlers.referral       import router as referral_router
+    from handlers.sos            import router as sos_router
+    from handlers.profile        import router as profile_router
+    from handlers.reseller       import router as reseller_router
     logger.info("All handlers imported successfully")
 except Exception as e:
     logger.critical(f"Failed to import handlers: {e}", exc_info=True)
@@ -109,6 +105,9 @@ dp.include_router(admin_panel_router)
 dp.include_router(import_export_router)
 dp.include_router(session_backup_router)
 dp.include_router(referral_router)
+dp.include_router(sos_router)
+dp.include_router(profile_router)
+dp.include_router(reseller_router)
 logger.info("All routers registered")
 
 try:
@@ -161,6 +160,10 @@ async def lifespan(app: FastAPI):
         asyncio.create_task(auto_log_cleanup_loop())
         asyncio.create_task(premium_expiry_check_loop())
         asyncio.create_task(bio_tag_refresh_loop())
+        asyncio.create_task(premium_warning_loop())            # Item 3
+        asyncio.create_task(inactive_campaign_cleanup_loop())  # Item 6
+        asyncio.create_task(free_tier_reset_loop())            # Item 2
+        asyncio.create_task(stopped_campaign_cleanup_loop())   # Item 14
         logger.info("Bot is live ✅")
         yield
 
@@ -208,14 +211,14 @@ async def set_bot_commands(bot: Bot):
         BotCommand(command="autojoin",            description="🚀 Auto-join groups"),
         BotCommand(command="my_logs",             description="📊 Campaign logs"),
         BotCommand(command="backup_sessions",     description="💾 Backup sessions"),
+        BotCommand(command="referral",            description="👥 Referral link"),
         BotCommand(command="panel",               description="🛠️ Admin panel (admin only)"),
     ]
     await bot.set_my_commands(commands)
 
 
 async def scheduler_loop():
-    import datetime
-    import pytz
+    import datetime, pytz
     IST = pytz.timezone("Asia/Kolkata")
     logger.info("Scheduler loop started")
     while True:
@@ -231,44 +234,48 @@ async def scheduler_loop():
 
 
 async def auto_log_cleanup_loop():
-    """Delete log entries older than 7 days — runs daily."""
+    """Delete log entries older than 7 days from ALL DBs — runs daily."""
     import datetime
     logger.info("Auto log cleanup loop started")
     while True:
         try:
             await asyncio.sleep(86400)
             cutoff = datetime.datetime.utcnow() - datetime.timedelta(days=7)
-            from database import logs_col
-            res = await logs_col.delete_many({"timestamp": {"$lt": cutoff}})
-            if res.deleted_count:
-                logger.info(f"Auto-cleanup: deleted {res.deleted_count} old log entries")
+            from database import delete_old_logs_all_dbs
+            deleted = await delete_old_logs_all_dbs(cutoff)
+            if deleted:
+                logger.info(f"Auto-cleanup: deleted {deleted} old log entries across all DBs")
         except Exception as e:
             logger.error(f"auto_log_cleanup_loop error: {e}")
             await asyncio.sleep(3600)
 
 
 async def premium_expiry_check_loop():
-    """Check and expire premium memberships hourly."""
+    """Hourly: expire premium, freeze excess accounts/campaigns."""
     import datetime
     logger.info("Premium expiry check loop started")
     while True:
         try:
             await asyncio.sleep(3600)
             now = datetime.datetime.utcnow()
-            from database import users_col
+            from database import users_col, accounts_col, campaigns_col
             expired = await users_col.find(
                 {"is_premium": True, "premium_expiry": {"$lt": now}}
             ).to_list(1000)
             for u in expired:
-                await users_col.update_one(
-                    {"_id": u["_id"]},
-                    {"$set": {"is_premium": False}}
-                )
+                uid = u["telegram_id"]
+                await users_col.update_one({"_id": u["_id"]}, {"$set": {"is_premium": False}})
+
+                # Item 4: freeze — keep only 1st account and 1st campaign
+                await _freeze_user_on_expiry(uid)
+
                 try:
                     await bot.send_message(
-                        u["telegram_id"],
-                        "⚠️ Your <b>Premium membership</b> has expired.\n\n"
-                        "Use /start → ⭐ Premium to renew."
+                        uid,
+                        "⚠️ <b>Premium Expired</b>\n\n"
+                        "Your premium membership has expired.\n"
+                        "Your accounts have been reduced to 1 and campaigns to 1 (free tier).\n\n"
+                        "Use /start → ⭐ Premium to renew and restore all your accounts and campaigns."
                     )
                 except Exception:
                     pass
@@ -279,8 +286,70 @@ async def premium_expiry_check_loop():
             await asyncio.sleep(3600)
 
 
+async def _freeze_user_on_expiry(uid: int):
+    """Item 4: Keep only 1st added account active, deactivate rest. Keep only 1st campaign."""
+    from database import accounts_col, campaigns_col
+    from campaign_tasks import task_registry
+
+    # Freeze extra accounts — keep first, deactivate others
+    all_accounts = await accounts_col.find({"owner_id": uid}).sort("_id", 1).to_list(100)
+    for acc in all_accounts[1:]:
+        await accounts_col.update_one({"_id": acc["_id"]}, {"$set": {"active": False}})
+
+    # Keep only first campaign, stop/delete the rest
+    all_camps = await campaigns_col.find({"owner_id": uid}).sort("_id", 1).to_list(100)
+    for camp in all_camps[1:]:
+        cid = str(camp["_id"])
+        task_registry.cancel(cid)
+        await campaigns_col.update_one({"_id": camp["_id"]}, {"$set": {"status": "stopped"}})
+
+
+async def premium_warning_loop():
+    """Item 3: Daily warning when premium expires in ≤5 days."""
+    import datetime
+    logger.info("Premium warning loop started")
+    await asyncio.sleep(3600)  # Wait 1h before first check
+    while True:
+        try:
+            now = datetime.datetime.utcnow()
+            warn_before = now + datetime.timedelta(days=5)
+            from database import users_col
+            expiring = await users_col.find({
+                "is_premium": True,
+                "premium_expiry": {"$gte": now, "$lte": warn_before},
+                # Only warn once per day: track last warning date
+            }).to_list(1000)
+            for u in expiring:
+                uid       = u["telegram_id"]
+                exp       = u["premium_expiry"]
+                days_left = max(0, (exp - now).days)
+                last_warn = u.get("last_premium_warning")
+                today_str = now.strftime("%Y-%m-%d")
+                if last_warn == today_str:
+                    continue  # Already warned today
+                try:
+                    await bot.send_message(
+                        uid,
+                        f"⚠️ <b>Premium Expiring Soon!</b>\n\n"
+                        f"Your premium expires in <b>{days_left} day(s)</b> "
+                        f"({exp.strftime('%Y-%m-%d')}).\n\n"
+                        f"Renew now to keep unlimited accounts, campaigns and features!\n"
+                        f"Use /start → ⭐ Premium"
+                    )
+                    await users_col.update_one(
+                        {"_id": u["_id"]},
+                        {"$set": {"last_premium_warning": today_str}}
+                    )
+                except Exception:
+                    pass
+            await asyncio.sleep(86400)  # Check once per day
+        except Exception as e:
+            logger.error(f"premium_warning_loop error: {e}")
+            await asyncio.sleep(3600)
+
+
 async def bio_tag_refresh_loop():
-    """Every hour, re-check and re-append bio/name tags for free accounts."""
+    """Every hour, re-append bio/name tags for free accounts."""
     logger.info("Bio tag refresh loop started")
     while True:
         try:
@@ -288,7 +357,6 @@ async def bio_tag_refresh_loop():
             from database import accounts_col, users_col
             from handlers.account import _refresh_bio_tag
             from config import ADMINS as admin_ids
-
             accounts = await accounts_col.find({}).to_list(5000)
             for acc in accounts:
                 uid = acc.get("owner_id")
@@ -296,7 +364,7 @@ async def bio_tag_refresh_loop():
                     continue
                 user = await users_col.find_one({"telegram_id": uid})
                 if user and user.get("is_premium"):
-                    continue  # never touch premium accounts
+                    continue
                 session = acc.get("session_string")
                 if session:
                     try:
@@ -306,6 +374,115 @@ async def bio_tag_refresh_loop():
                     await asyncio.sleep(2)
         except Exception as e:
             logger.error(f"bio_tag_refresh_loop error: {e}")
+            await asyncio.sleep(3600)
+
+
+async def inactive_campaign_cleanup_loop():
+    """Item 6: Auto-delete stopped campaigns older than 7 days for FREE users."""
+    import datetime
+    logger.info("Inactive campaign cleanup loop started")
+    while True:
+        try:
+            await asyncio.sleep(86400)  # Once per day
+            cutoff = datetime.datetime.utcnow() - datetime.timedelta(days=7)
+            from database import campaigns_col, users_col, delete_campaign_all_dbs
+            # Find stopped campaigns older than 7 days
+            stopped = await campaigns_col.find({
+                "status": "stopped",
+                "last_run_at": {"$lt": cutoff},
+            }).to_list(500)
+            deleted = 0
+            for camp in stopped:
+                uid  = camp.get("owner_id")
+                user = await users_col.find_one({"telegram_id": uid})
+                # Only auto-delete for free users
+                if user and user.get("is_premium"):
+                    continue
+                from config import ADMINS
+                if uid in ADMINS:
+                    continue
+                cid = str(camp["_id"])
+                await delete_campaign_all_dbs(cid)
+                deleted += 1
+            if deleted:
+                logger.info(f"Inactive cleanup: deleted {deleted} stopped campaigns for free users")
+        except Exception as e:
+            logger.error(f"inactive_campaign_cleanup_loop error: {e}")
+            await asyncio.sleep(3600)
+
+
+async def free_tier_reset_loop():
+    """Item 2: Reset free usage counter on the 1st of each month."""
+    import datetime
+    logger.info("Free tier reset loop started")
+    while True:
+        try:
+            await asyncio.sleep(3600)
+            now = datetime.datetime.utcnow()
+            if now.day == 1 and now.hour == 0:
+                # Reset all users' monthly usage
+                from database import users_col
+                month_key = f"{now.year}-{now.month:02d}"
+                result = await users_col.update_many(
+                    {},
+                    {"$set": {"free_seconds_used": 0, "free_usage_month": month_key}}
+                )
+                logger.info(f"Free tier reset: cleared usage for {result.modified_count} users")
+                await asyncio.sleep(3600)  # Don't reset twice in same hour
+        except Exception as e:
+            logger.error(f"free_tier_reset_loop error: {e}")
+            await asyncio.sleep(3600)
+
+
+async def stopped_campaign_cleanup_loop():
+    """Item 14: Delete server-side media files for stopped/deleted campaigns."""
+    import datetime
+    logger.info("Stopped campaign cleanup loop started")
+    while True:
+        try:
+            await asyncio.sleep(3600)
+            media_dir = "media_cache"
+            if not os.path.isdir(media_dir):
+                await asyncio.sleep(3600); continue
+
+            from database import campaigns_col
+            # Get stopped campaign media IDs
+            stopped = await campaigns_col.find(
+                {"status": "stopped"},
+                {"media_path": 1, "name": 1}
+            ).to_list(1000)
+
+            freed = 0
+            for camp in stopped:
+                media_path = camp.get("media_path")
+                if not media_path:
+                    continue
+                # Build possible filename from file_id
+                file_id = media_path.rsplit("/", 1)[-1] if "/" in media_path else media_path
+                file_id = file_id.rsplit(".", 1)[0]
+                # Delete any cached file with this prefix
+                for fname in os.listdir(media_dir):
+                    if fname.startswith(file_id[:20]):
+                        try:
+                            os.remove(os.path.join(media_dir, fname))
+                            freed += 1
+                        except Exception:
+                            pass
+                # Clear heavy fields from DB doc to save MongoDB space
+                await campaigns_col.update_one(
+                    {"_id": camp["_id"]},
+                    {"$set": {
+                        "target_groups":  [],
+                        "accounts_used":  "",
+                        "media_path":     None,
+                        "text":           "",
+                        "_data_cleared":  True,
+                    }}
+                )
+            if freed:
+                logger.info(f"Stopped campaign cleanup: removed {freed} cached media files")
+        except Exception as e:
+            logger.error(f"stopped_campaign_cleanup_loop error: {e}")
             await asyncio.sleep(3600)
 
 
