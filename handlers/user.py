@@ -156,6 +156,9 @@ async def send_main_menu(msg_or_call, uid, bot):
     )
     prem_lbl = "💎 Premium (Active)" if is_premium else "⭐ Get Premium"
 
+    from database import is_reseller as _is_reseller
+    user_is_reseller = await _is_reseller(uid)
+
     rows = [
         [
             SB_ROW("👤 Accounts",    callback_data="menu_accounts",   style="primary"),
@@ -169,8 +172,14 @@ async def send_main_menu(msg_or_call, uid, bot):
             SB_ROW("🌐 Language",    callback_data="menu_language",   style="primary"),
             SB_ROW("🛠️ More Tools",  callback_data="menu_more_tools", style="primary"),
         ],
+        [
+            SB_ROW("📊 My Profile",  callback_data="menu_profile",    style="primary"),
+            SB_ROW("📟 SOS",         callback_data="menu_sos",        style="primary"),
+        ],
         [SB_ROW("❓ Help",           callback_data="menu_help",       style="primary")],
     ]
+    if user_is_reseller:
+        rows.append([SB_ROW("🤝 Reseller Panel", callback_data="menu_reseller", style="success")])
     if is_admin:
         rows.append([SB_ROW("🔐 Admin Panel", callback_data="menu_admin", style="danger")])
 
@@ -184,7 +193,34 @@ async def send_main_menu(msg_or_call, uid, bot):
     mtype = media_doc.get("media_type") if media_doc else None
     cap   = (media_doc.get("caption") if media_doc else None) or default_caption
 
+    # Determine if this is from a callback (edit) or fresh message (send)
+    is_callback = hasattr(msg_or_call, "message")
+    msg_obj = msg_or_call.message if is_callback else msg_or_call
+
     if tok:
+        from utils.styled_buttons import build_styled_keyboard
+        import httpx
+        keyboard = build_styled_keyboard(rows)
+        reply_markup = {"inline_keyboard": keyboard}
+        base = f"https://api.telegram.org/bot{tok}"
+
+        if is_callback and not fid:
+            # Try editing current text message in-place
+            try:
+                async with httpx.AsyncClient(timeout=15) as client:
+                    resp = await client.post(f"{base}/editMessageText", json={
+                        "chat_id": chat_id,
+                        "message_id": msg_obj.message_id,
+                        "text": cap,
+                        "parse_mode": "HTML",
+                        "reply_markup": reply_markup,
+                        "disable_web_page_preview": True,
+                    })
+                    if resp.json().get("ok"):
+                        return
+            except Exception:
+                pass
+        # Send new (media menu or fallback)
         await send_styled(
             chat_id=chat_id, text=cap, rows=rows, bot_token=tok,
             photo_file_id=fid if mtype == "photo" else None,
@@ -208,16 +244,20 @@ async def send_main_menu(msg_or_call, uid, bot):
         if is_admin:
             b.row(InlineKeyboardButton(text="🔐 Admin Panel", callback_data="menu_admin"))
         kb = b.as_markup()
-        target = msg_or_call if hasattr(msg_or_call, "answer") else msg_or_call.message
+        if is_callback:
+            try:
+                await msg_obj.edit_text(cap, reply_markup=kb, parse_mode="HTML"); return
+            except Exception:
+                pass
         if fid:
             try:
                 if mtype == "photo":
-                    await target.answer_photo(fid, caption=cap, reply_markup=kb); return
+                    await msg_obj.answer_photo(fid, caption=cap, reply_markup=kb); return
                 elif mtype == "video":
-                    await target.answer_video(fid, caption=cap, reply_markup=kb); return
+                    await msg_obj.answer_video(fid, caption=cap, reply_markup=kb); return
             except Exception as e:
                 logger.warning(f"Home media failed: {e}")
-        await target.answer(cap, reply_markup=kb)
+        await msg_obj.answer(cap, reply_markup=kb)
 
 def back_row(back_cb="menu_main", back_label="🏠 Main Menu"):
     b = InlineKeyboardBuilder()
@@ -225,16 +265,14 @@ def back_row(back_cb="menu_main", back_label="🏠 Main Menu"):
     return b.as_markup()
 
 async def _send_sub(call_or_msg, title: str, rows: list):
-    """Send a styled sub-menu (GREEN buttons)."""
+    """
+    Edit current message in-place. Only sends new message if edit fails
+    (e.g. message has media, or it's a direct message not a callback).
+    """
     tok = os.getenv("BOT_TOKEN")
-    chat_id = (
-        call_or_msg.message.chat.id
-        if hasattr(call_or_msg, "message")
-        else call_or_msg.chat.id
-    )
-    if tok:
-        await send_styled(chat_id=chat_id, text=title, rows=rows, bot_token=tok)
-    else:
+
+    # Build aiogram keyboard for edit_text fallback path
+    def _aiogram_kb():
         b = InlineKeyboardBuilder()
         for row in rows:
             btns = row if isinstance(row, list) else [row]
@@ -242,12 +280,58 @@ async def _send_sub(call_or_msg, title: str, rows: list):
                 text=btn["text"],
                 callback_data=btn.get("callback_data"),
                 url=btn.get("url"),
-            ) for btn in btns])
-        target = call_or_msg.message if hasattr(call_or_msg, "message") else call_or_msg
+            ) for btn in btns if btn.get("text")])
+        return b.as_markup()
+
+    is_callback = hasattr(call_or_msg, "message")
+    msg = call_or_msg.message if is_callback else call_or_msg
+    chat_id = msg.chat.id
+    message_id = msg.message_id
+
+    if tok:
+        from utils.styled_buttons import build_styled_keyboard
+        import httpx, os as _os
+        keyboard = build_styled_keyboard(rows)
+        reply_markup = {"inline_keyboard": keyboard}
+        base = f"https://api.telegram.org/bot{tok}"
+
+        # Try edit first (works for text messages)
         try:
-            await target.edit_text(title, reply_markup=b.as_markup())
+            async with httpx.AsyncClient(timeout=15) as client:
+                resp = await client.post(f"{base}/editMessageText", json={
+                    "chat_id": chat_id,
+                    "message_id": message_id,
+                    "text": title,
+                    "parse_mode": "HTML",
+                    "reply_markup": reply_markup,
+                    "disable_web_page_preview": True,
+                })
+                data = resp.json()
+                if data.get("ok"):
+                    return
+                # If edit failed because it's a media message, edit caption
+                if "there is no text" in str(data).lower() or "caption" in str(data).lower():
+                    resp2 = await client.post(f"{base}/editMessageCaption", json={
+                        "chat_id": chat_id,
+                        "message_id": message_id,
+                        "caption": title,
+                        "parse_mode": "HTML",
+                        "reply_markup": reply_markup,
+                    })
+                    if resp2.json().get("ok"):
+                        return
         except Exception:
-            await target.answer(title, reply_markup=b.as_markup())
+            pass
+        # Fallback: send new message
+        await send_styled(chat_id=chat_id, text=title, rows=rows, bot_token=tok)
+    else:
+        try:
+            await msg.edit_text(title, reply_markup=_aiogram_kb(), parse_mode="HTML")
+        except Exception:
+            try:
+                await msg.edit_caption(caption=title, reply_markup=_aiogram_kb(), parse_mode="HTML")
+            except Exception:
+                await msg.answer(title, reply_markup=_aiogram_kb(), parse_mode="HTML")
 
 # ── /start ────────────────────────────────────────────────────────────────────
 
@@ -281,7 +365,8 @@ async def start_cmd(msg: types.Message):
     if not_joined:
         fj_text = "🔔 <b>Join our channels</b> to use this bot:"
         styled_rows = force_join_styled_rows(not_joined)
-        media_doc = await welcome_media_col.find_one({"type": "start"})
+        # Issue 3: use "force_join" media type set from admin panel
+        media_doc = await welcome_media_col.find_one({"type": "force_join"})
         tok = os.getenv("BOT_TOKEN")
         if tok:
             fid   = media_doc.get("file_id") if media_doc else None
@@ -301,7 +386,8 @@ async def start_cmd(msg: types.Message):
 
 @router.callback_query(F.data == "check_joined")
 async def cb_check_joined(call: types.CallbackQuery):
-    not_joined = await check_force_join(call.bot, call.from_user.id)
+    uid = call.from_user.id
+    not_joined = await check_force_join(call.bot, uid)
     if not_joined:
         await call.answer("Please join all channels first!", show_alert=True)
         try:
@@ -310,11 +396,14 @@ async def cb_check_joined(call: types.CallbackQuery):
             pass
         return
     await call.answer("✅ Verified!")
+    # Item 10: Trigger referral verification now that user joined all channels
+    from handlers.referral import verify_referral_on_join
+    await verify_referral_on_join(uid, call.bot)
     try:
         await call.message.delete()
     except Exception:
         pass
-    await _send_splash(call, call.from_user.id, call.bot)
+    await _send_splash(call, uid, call.bot)
 
 
 @router.callback_query(F.data == "menu_main")
@@ -329,12 +418,13 @@ async def cb_menu_main(call: types.CallbackQuery):
 async def cb_menu_more_tools(call: types.CallbackQuery):
     await call.answer()
     rows = [
-        [SB_ROW("🔍 Scraper",       callback_data="menu_scraper",       style="success")],
-        [SB_ROW("📋 My Logs",        callback_data="menu_logs",          style="success")],
-        [SB_ROW("🤖 AI Tools",       callback_data="menu_ai",            style="success")],
-        [SB_ROW("📦 Import/Export",  callback_data="menu_import_export", style="success")],
-        [SB_ROW("💾 Backup",         callback_data="menu_backup",        style="success")],
-        [SB_ROW("🏠 Main Menu",      callback_data="menu_main",          style="primary")],
+        [SB_ROW("🔍 Scraper",          callback_data="menu_scraper",       style="success")],
+        [SB_ROW("📋 My Logs",           callback_data="menu_logs",          style="success")],
+        [SB_ROW("🤖 AI Tools",          callback_data="menu_ai",            style="success")],
+        [SB_ROW("📦 Import/Export",     callback_data="menu_import_export", style="success")],
+        [SB_ROW("💾 Backup",            callback_data="menu_backup",        style="success")],
+        [SB_ROW("🔄 Refresh OTP",       callback_data="acc_refresh_otp",    style="success")],
+        [SB_ROW("🏠 Main Menu",         callback_data="menu_main",          style="primary")],
     ]
     await _send_sub(call, "🛠️ <b>More Tools</b>", rows)
 
@@ -649,8 +739,8 @@ async def successful_payment(msg: types.Message):
 @router.callback_query(F.data == "pay_manual")
 async def cb_pay_manual(call: types.CallbackQuery):
     await call.answer()
-    if await get_payment_maintenance("crypto"):
-        await call.message.answer("⚠️ Crypto payments are under maintenance."); return
+    if await get_payment_maintenance("manual"):
+        await call.message.answer("⚠️ Manual payments are currently unavailable. Try another method."); return
     crypto = await get_setting("crypto_address", "Not configured")
     upi    = await get_setting("upi_id", "Not configured")
     b = InlineKeyboardBuilder()
