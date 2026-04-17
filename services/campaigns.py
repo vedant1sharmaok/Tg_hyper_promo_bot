@@ -1,4 +1,4 @@
-from database import db
+from database import db, delete_campaign_all_dbs
 from datetime import datetime
 from bson import ObjectId
 
@@ -17,6 +17,7 @@ async def save_campaign(
     auto_reply_enabled: bool = False,
     watermark_bot_username: str = "",
     watermark_updates_channel: str = "",
+    per_account_groups: dict | None = None,  # Item 8: {phone: [groups]}
 ):
     doc = {
         "owner_id":                  owner_id,
@@ -37,8 +38,10 @@ async def save_campaign(
         "auto_reply_enabled":        auto_reply_enabled,
         "watermark_bot_username":    watermark_bot_username,
         "watermark_updates_channel": watermark_updates_channel,
+        "per_account_groups":        per_account_groups or {},
         "status":                    "active",
         "created_at":                datetime.utcnow(),
+        "last_run_at":               datetime.utcnow(),
     }
     result = await campaigns_col.insert_one(doc)
     return result.inserted_id
@@ -57,7 +60,7 @@ async def update_campaign_status(user_id, name: str, new_status: str):
     )
 
 async def delete_campaign(campaign_id: str):
-    await campaigns_col.delete_one({"_id": ObjectId(campaign_id)})
+    await delete_campaign_all_dbs(campaign_id)
 
 async def get_active_campaigns():
     return await campaigns_col.find({"status": "active"}).to_list(200)
