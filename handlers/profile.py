@@ -109,7 +109,12 @@ async def cb_menu_profile(call: types.CallbackQuery):
 
     b = InlineKeyboardBuilder()
     if res_doc:
-        b.row(InlineKeyboardButton(text="💸 Withdraw Earnings", callback_data="reseller_withdraw"))
+        b.row(
+            InlineKeyboardButton(text="💸 Withdraw INR",    callback_data="res_withdraw_inr"),
+            InlineKeyboardButton(text="⭐ Withdraw Stars",  callback_data="res_withdraw_stars"),
+        )
+        b.row(InlineKeyboardButton(text="🪙 Withdraw Crypto", callback_data="res_withdraw_crypto"))
+        b.row(InlineKeyboardButton(text="◀️ Reseller Panel",  callback_data="menu_reseller"))
     b.row(InlineKeyboardButton(text="🏠 Main Menu", callback_data="menu_main"))
     try:
         await call.message.edit_text(txt, reply_markup=b.as_markup())
