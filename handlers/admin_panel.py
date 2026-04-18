@@ -13,6 +13,7 @@ from database import (
     welcome_media_col, get_premium_limits, get_payment_maintenance,
     get_premium_plans, set_premium_plans, db_count, get_all_dbs,
     delete_welcome_media_all_dbs, delete_old_logs_all_dbs, ping_all_dbs,
+    resellers_col, withdrawals_col,
 )
 from config import ADMINS
 
@@ -1381,19 +1382,15 @@ async def cb_db_status(call: types.CallbackQuery):
     if not is_admin(call.from_user.id): return
     await call.answer()
     results = await ping_all_dbs()
-    lines = [f"🗄️ <b>Database Status</b> ({len(results)} connection(s))
-"]
+    lines = [f"🗄️ <b>Database Status</b> ({len(results)} connection(s))\n"]
     for r in results:
         icon = "✅" if r["status"] == "ok" else "❌"
         lines.append(f"{icon} <b>{r['label']}</b>: {r['status']}")
-    lines.append("
-<i>Multi-DB: deletes/writes fan out to all connections.</i>")
+    lines.append("\n<i>Multi-DB: deletes/writes fan out to all connections.</i>")
     b = InlineKeyboardBuilder()
     b.row(InlineKeyboardButton(text="🔙 Admin Panel", callback_data="adm_back"))
-    try: await call.message.edit_text("
-".join(lines), reply_markup=b.as_markup())
-    except Exception: await call.message.answer("
-".join(lines), reply_markup=b.as_markup())
+    try: await call.message.edit_text("\n".join(lines), reply_markup=b.as_markup())
+    except Exception: await call.message.answer("\n".join(lines), reply_markup=b.as_markup())
 
 # ── Plan Description Editing ──────────────────────────────────────────────────
 
