@@ -3,6 +3,7 @@ import os
 from aiogram import Router, types, F
 from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
+from aiogram.fsm.state import StatesGroup, State
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 from database import (
@@ -11,6 +12,9 @@ from database import (
 )
 from config import ADMINS
 from utils.styled_buttons import send_styled, SB_ROW
+
+class PromoCodeState(StatesGroup):
+    waiting_code = State()
 
 router = Router()
 logger = logging.getLogger("handlers.user")
@@ -611,20 +615,38 @@ async def cb_menu_premium(call: types.CallbackQuery):
         f"💳 UPI: <code>{upi_id}</code>"
     )
 
+    # Check for active promo code (reseller discount)
+    active_promo = await get_setting(f"active_promo_{call.from_user.id}", None)
+    promo_txt = ""
+    discount_pct = 0
+    if active_promo:
+        from database import resellers_col
+        res_doc = await resellers_col.find_one({"uid": int(active_promo)})
+        if res_doc:
+            discount_pct = res_doc.get("discount_pct", 0)
+            promo_txt = f"\n🏷️ Promo code active: <b>{discount_pct}% discount</b> applied!"
+
     b = InlineKeyboardBuilder()
+    # Promo code entry button
+    b.row(InlineKeyboardButton(text="🏷️ Enter Promo Code", callback_data="pay_enter_promo"))
+    if active_promo:
+        b.row(InlineKeyboardButton(text="❌ Remove Promo Code", callback_data="pay_clear_promo"))
     for p in plans:
+        stars_price = int(p["stars"] * (1 - discount_pct / 100)) if discount_pct else p["stars"]
+        inr_price   = round(p.get("inr", 0) * (1 - discount_pct / 100), 2) if discount_pct else p.get("inr", 0)
+        usd_price   = round(p.get("usd", 0) * (1 - discount_pct / 100), 4) if discount_pct else p.get("usd", 0)
         b.row(InlineKeyboardButton(
-            text=f"⭐ {p['name']} — {p['stars']} Stars",
+            text=f"⭐ {p['name']} — {stars_price} Stars",
             callback_data=f"pay_plan_{p['id']}"
         ))
         if p.get("inr") and upi_id and upi_id != "Not configured":
             b.row(InlineKeyboardButton(
-                text=f"💳 {p['name']} — ₹{p['inr']} UPI",
+                text=f"💳 {p['name']} — ₹{inr_price} UPI",
                 callback_data=f"pay_upi_{p['id']}"
             ))
         if p.get("usd") and crypto_addr and crypto_addr != "Not configured":
             b.row(InlineKeyboardButton(
-                text=f"🪙 {p['name']} — ${p.get('usd',0)} Crypto",
+                text=f"🪙 {p['name']} — ${usd_price} Crypto",
                 callback_data=f"pay_crypto_{p['id']}"
             ))
     b.row(
@@ -633,9 +655,9 @@ async def cb_menu_premium(call: types.CallbackQuery):
     )
     b.row(InlineKeyboardButton(text="🏠 Main Menu", callback_data="menu_main"))
     try:
-        await call.message.edit_text(txt, reply_markup=b.as_markup())
+        await call.message.edit_text(txt + promo_txt, reply_markup=b.as_markup())
     except Exception:
-        await call.message.answer(txt, reply_markup=b.as_markup())
+        await call.message.answer(txt + promo_txt, reply_markup=b.as_markup())
 
 
 @router.callback_query(F.data.startswith("pay_plan_"))
@@ -648,13 +670,26 @@ async def cb_pay_plan(call: types.CallbackQuery):
     plan    = next((p for p in plans if p["id"] == plan_id), None)
     if not plan:
         await call.message.answer("Plan not found."); return
+    uid = call.from_user.id
+    # Apply promo discount if any
+    active_promo = await get_setting(f"active_promo_{uid}", None)
+    discount_pct = 0
+    if active_promo:
+        from database import resellers_col
+        res_doc = await resellers_col.find_one({"uid": int(active_promo)})
+        if res_doc:
+            discount_pct = res_doc.get("discount_pct", 0)
+    stars_price = max(1, int(plan["stars"] * (1 - discount_pct / 100)))
+    payload = f"premium_plan_{plan_id}"
+    if active_promo:
+        payload += f"_promo_{active_promo}"
     await call.message.answer_invoice(
         title=f"{plan['name']}",
         description=plan.get("description", f"{plan['days']} days premium."),
-        payload=f"premium_plan_{plan_id}",
+        payload=payload,
         provider_token="",
         currency="XTR",
-        prices=[types.LabeledPrice(label=plan["name"], amount=int(plan["stars"]))],
+        prices=[types.LabeledPrice(label=plan["name"], amount=stars_price)],
     )
 
 
@@ -663,6 +698,7 @@ async def cb_pay_upi(call: types.CallbackQuery):
     await call.answer()
     if await get_payment_maintenance("upi"):
         await call.message.answer("⚠️ UPI payments are under maintenance. Try later."); return
+    uid     = call.from_user.id
     plan_id = call.data.replace("pay_upi_", "")
     plans   = await get_premium_plans()
     plan    = next((p for p in plans if p["id"] == plan_id), None)
@@ -670,16 +706,27 @@ async def cb_pay_upi(call: types.CallbackQuery):
         await call.message.answer("Plan not found."); return
     upi_id = await get_setting("upi_id", "")
     inr    = plan.get("inr", 0)
-    upi_link = f"upi://pay?pa={upi_id}&pn=PromoBot&am={inr}&cu=INR&tn=Premium_{plan_id}_{call.from_user.id}"
+    # Apply promo discount
+    active_promo = await get_setting(f"active_promo_{uid}", None)
+    discount_pct = 0; promo_note = ""
+    if active_promo:
+        from database import resellers_col
+        res_doc = await resellers_col.find_one({"uid": int(active_promo)})
+        if res_doc:
+            discount_pct = res_doc.get("discount_pct", 0)
+            inr = round(inr * (1 - discount_pct / 100), 2)
+            promo_note = f"\n🏷️ Promo discount {discount_pct}% applied!"
+    tn = f"Prem_{plan_id}_{uid}" + (f"_promo_{active_promo}" if active_promo else "")
+    upi_link = f"upi://pay?pa={upi_id}&pn=PromoBot&am={inr}&cu=INR&tn={tn}"
     b = InlineKeyboardBuilder()
     b.row(InlineKeyboardButton(text=f"💳 Pay ₹{inr} via UPI", url=upi_link))
     b.row(InlineKeyboardButton(text="✅ I Paid — Contact Admin", callback_data="pay_admin_contact"))
     b.row(InlineKeyboardButton(text="◀️ Back", callback_data="menu_premium"))
     await call.message.answer(
         f"<b>💳 UPI Payment</b>\n\nPlan: <b>{plan['name']}</b>\n"
-        f"Amount: <b>₹{inr}</b>\nUPI ID: <code>{upi_id}</code>\n"
-        f"Your ID: <code>{call.from_user.id}</code>\n\n"
-        f"Tap the button to pay or send manually.\nAfter paying tap <b>I Paid</b>.",
+        f"Amount: <b>₹{inr}</b>{promo_note}\nUPI ID: <code>{upi_id}</code>\n"
+        f"Your ID: <code>{uid}</code>\n\n"
+        f"Tap the button to pay or send manually.\nAfter paying tap <b>I Paid</b> and share screenshot.",
         reply_markup=b.as_markup()
     )
 
@@ -689,6 +736,7 @@ async def cb_pay_crypto(call: types.CallbackQuery):
     await call.answer()
     if await get_payment_maintenance("crypto"):
         await call.message.answer("⚠️ Crypto payments are under maintenance. Try later."); return
+    uid     = call.from_user.id
     plan_id = call.data.replace("pay_crypto_", "")
     plans   = await get_premium_plans()
     plan    = next((p for p in plans if p["id"] == plan_id), None)
@@ -696,38 +744,143 @@ async def cb_pay_crypto(call: types.CallbackQuery):
         await call.message.answer("Plan not found."); return
     crypto = await get_setting("crypto_address", "")
     usd    = plan.get("usd", 0)
+    # Apply promo discount
+    active_promo = await get_setting(f"active_promo_{uid}", None)
+    discount_pct = 0; promo_note = ""
+    if active_promo:
+        from database import resellers_col
+        res_doc = await resellers_col.find_one({"uid": int(active_promo)})
+        if res_doc:
+            discount_pct = res_doc.get("discount_pct", 0)
+            usd = round(usd * (1 - discount_pct / 100), 4)
+            promo_note = f"\n🏷️ Promo discount {discount_pct}% applied!"
     b = InlineKeyboardBuilder()
     b.row(InlineKeyboardButton(text="✅ I Paid — Contact Admin", callback_data="pay_admin_contact"))
     b.row(InlineKeyboardButton(text="◀️ Back", callback_data="menu_premium"))
     await call.message.answer(
         f"<b>🪙 Crypto Payment</b>\n\nPlan: <b>{plan['name']}</b>\n"
-        f"Amount: <b>${usd}</b>\nAddress: <code>{crypto}</code>\n"
-        f"Your ID: <code>{call.from_user.id}</code>\n\nSend the exact amount and contact admin with TxID.",
+        f"Amount: <b>${usd}</b>{promo_note}\nAddress: <code>{crypto}</code>\n"
+        f"Your ID: <code>{uid}</code>\n\nSend exact amount and contact admin with TxID.",
         reply_markup=b.as_markup()
     )
 
+
+
+@router.callback_query(F.data == "pay_enter_promo")
+async def cb_pay_enter_promo(call: types.CallbackQuery, state: FSMContext):
+    """Item 12: Ask user for reseller promo code before payment."""
+    await call.answer()
+    await state.set_state(PromoCodeState.waiting_code)
+    b = InlineKeyboardBuilder()
+    b.row(InlineKeyboardButton(text="⏭️ Skip", callback_data="pay_promo_skip"))
+    try:
+        await call.message.edit_text(
+            "🏷️ <b>Enter Promo Code</b>\n\n"
+            "Send a reseller promo code to get a discount.\n"
+            "The promo code is the reseller's Telegram user ID.\n\n"
+            "<i>Tap Skip if you don't have one.</i>",
+            reply_markup=b.as_markup()
+        )
+    except Exception:
+        await call.message.answer(
+            "🏷️ <b>Enter Promo Code</b>\n\nSend the code or tap Skip:",
+            reply_markup=b.as_markup()
+        )
+
+@router.callback_query(F.data == "pay_promo_skip")
+async def cb_pay_promo_skip(call: types.CallbackQuery, state: FSMContext):
+    await call.answer()
+    await state.clear()
+    await cb_menu_premium(call)
+
+@router.callback_query(F.data == "pay_clear_promo")
+async def cb_pay_clear_promo(call: types.CallbackQuery):
+    await call.answer("✅ Promo code removed.")
+    uid = call.from_user.id
+    from database import set_setting
+    await set_setting(f"active_promo_{uid}", None)
+    await cb_menu_premium(call)
+
+@router.message(PromoCodeState.waiting_code)
+async def step_promo_code(msg: types.Message, state: FSMContext):
+    """Validate promo code (must be a valid reseller UID)."""
+    uid  = msg.from_user.id
+    code = msg.text.strip()
+    try:
+        reseller_uid = int(code)
+    except ValueError:
+        b = InlineKeyboardBuilder()
+        b.row(InlineKeyboardButton(text="⏭️ Skip", callback_data="pay_promo_skip"))
+        await msg.answer("❌ Invalid code. Must be a numeric reseller ID. Try again or skip:", reply_markup=b.as_markup())
+        return
+    if reseller_uid == uid:
+        await msg.answer("❌ You cannot use your own promo code.")
+        await state.clear(); return
+    from database import resellers_col
+    res_doc = await resellers_col.find_one({"uid": reseller_uid})
+    if not res_doc:
+        b = InlineKeyboardBuilder()
+        b.row(InlineKeyboardButton(text="⏭️ Skip", callback_data="pay_promo_skip"))
+        await msg.answer("❌ Invalid promo code — reseller not found. Try again or skip:", reply_markup=b.as_markup())
+        return
+    # Valid — save active promo for this user
+    disc = res_doc.get("discount_pct", 0)
+    from database import set_setting
+    await set_setting(f"active_promo_{uid}", str(reseller_uid))
+    await state.clear()
+    b = InlineKeyboardBuilder()
+    b.row(InlineKeyboardButton(text="◀️ Back to Premium", callback_data="menu_premium"))
+    await msg.answer(
+        f"✅ <b>Promo Code Applied!</b>\n\n"
+        f"You get <b>{disc}% discount</b> on all plans.\n"
+        f"Tap Back to see your discounted prices.",
+        reply_markup=b.as_markup()
+    )
 
 @router.message(F.successful_payment)
 async def successful_payment(msg: types.Message):
     import datetime
     uid     = msg.from_user.id
     payload = msg.successful_payment.invoice_payload
-    days = 30; plan_name = "Premium"
-    acc_limit = 0; camp_limit = 0
+    days = 30; plan_name = "Premium"; plan_id = None
+    acc_limit = 0; camp_limit = 0; promo_reseller = None
+
+    # Parse payload: "premium_plan_XXXX" or "premium_plan_XXXX_promo_YYYY"
     if payload.startswith("premium_plan_"):
-        plan_id = payload.replace("premium_plan_", "")
-        plans   = await get_premium_plans()
-        plan    = next((p for p in plans if p["id"] == plan_id), None)
+        rest = payload.replace("premium_plan_", "")
+        if "_promo_" in rest:
+            parts = rest.split("_promo_")
+            plan_id = parts[0]
+            promo_reseller = int(parts[1])
+        else:
+            plan_id = rest
+        plans = await get_premium_plans()
+        plan  = next((p for p in plans if p["id"] == plan_id), None)
         if plan:
             days = int(plan.get("days", 30)); plan_name = plan.get("name", "Premium")
             acc_limit = plan.get("accounts", 0); camp_limit = plan.get("campaigns", 0)
     else:
         days = await get_setting("premium_days", 30)
+
     expiry = datetime.datetime.utcnow() + datetime.timedelta(days=days)
     fields = {"is_premium": True, "premium_expiry": expiry, "premium_plan": plan_name}
     if acc_limit  > 0: fields["premium_account_limit_override"]  = acc_limit
     if camp_limit > 0: fields["premium_campaign_limit_override"] = camp_limit
     await users_col.update_one({"telegram_id": uid}, {"$set": fields}, upsert=True)
+
+    # Item 12: Credit reseller commission on Stars payment
+    if promo_reseller:
+        from database import resellers_col, add_reseller_earnings
+        res_doc = await resellers_col.find_one({"uid": promo_reseller})
+        if res_doc:
+            comm_pct   = res_doc.get("commission_pct", 0)
+            stars_paid = msg.successful_payment.total_amount
+            commission = round(stars_paid * comm_pct / 100)
+            await add_reseller_earnings(promo_reseller, commission, "stars")
+        # Clear the promo code after use
+        from database import set_setting
+        await set_setting(f"active_promo_{uid}", None)
+
     acc_txt  = "Unlimited" if acc_limit  == 0 else str(acc_limit)
     camp_txt = "Unlimited" if camp_limit == 0 else str(camp_limit)
     await msg.answer(
