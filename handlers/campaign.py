@@ -247,11 +247,8 @@ async def step_media(msg: types.Message, state: FSMContext):
     if file_size and file_size > MAX_MEDIA_BYTES:
         size_mb = file_size / (1024 * 1024)
         await msg.answer(
-            f"❌ <b>File too large ({size_mb:.1f} MB)</b>
-
-"
-            f"Maximum allowed size is <b>1.5 MB</b>.
-"
+            f"❌ <b>File too large ({size_mb:.1f} MB)</b>\n\n"
+            f"Maximum allowed size is <b>1.5 MB</b>.\n"
             f"Please compress your file and try again, or tap <b>Skip Media</b>."
         )
         return
@@ -391,13 +388,9 @@ async def step_repeat_interval(msg: types.Message, state: FSMContext):
     b = InlineKeyboardBuilder()
     b.row(InlineKeyboardButton(text="⏭️ Skip — No Auto-Reply", callback_data="auto_reply_skip"))
     await msg.answer(
-        "Step 10 — 💎 <b>Auto-Reply</b> (Premium Feature)
-
-"
+        "Step 10 — 💎 <b>Auto-Reply</b> (Premium Feature)\n\n"
         "When other users <b>reply to your campaign message</b> in a group, "
-        "this account will automatically reply to them with your set text.
-
-"
+        "this account will automatically reply to them with your set text.\n\n"
         "Send your auto-reply text, or tap <b>Skip</b>:",
         reply_markup=b.as_markup()
     )
@@ -543,8 +536,7 @@ async def link_name_step(msg: types.Message, state: FSMContext):
     await state.update_data(selected_phones=[], all_accounts=accounts)
     await state.set_state(LinkImportState.waiting_accounts)
     await msg.answer(
-        "Step 3 — Choose <b>accounts</b> to use for this campaign:
-"
+        "Step 3 — Choose <b>accounts</b> to use for this campaign:\n"
         "<i>Groups will be fetched per-account separately.</i>",
         reply_markup=account_picker_keyboard(accounts, [])
     )
@@ -572,8 +564,11 @@ async def link_groups_step(msg: types.Message, state: FSMContext):
     raw    = msg.text.replace("\n", ",")
     groups = [g.strip().lstrip("@") for g in raw.split(",") if g.strip()]
     if not groups: await msg.answer("⚠️ Enter at least one group."); return
-    data = await state.get_data()
-    await state.update_data(groups=groups)
+    # Manual entry: use same groups for all selected accounts
+    data   = await state.get_data()
+    phones = data.get("selected_phones") or []
+    per_account_groups = {p: groups for p in phones} if phones else {}
+    await state.update_data(groups=groups, per_account_groups=per_account_groups)
     await state.set_state(LinkImportState.waiting_delay_groups)
     await msg.answer("Step 4 — Delay between groups (seconds):")
 
@@ -680,13 +675,9 @@ async def link_repeat(msg: types.Message, state: FSMContext):
     b = InlineKeyboardBuilder()
     b.row(InlineKeyboardButton(text="⏭️ Skip — No Auto-Reply", callback_data="link_auto_reply_skip"))
     await msg.answer(
-        "Step 7 — 💎 <b>Auto-Reply</b> (Premium Feature)
-
-"
+        "Step 7 — 💎 <b>Auto-Reply</b> (Premium Feature)\n\n"
         "When other users <b>reply to your forwarded post</b> in a group, "
-        "this account will automatically reply to them.
-
-"
+        "this account will automatically reply to them.\n\n"
         "Send your auto-reply text, or tap <b>Skip</b>:",
         reply_markup=b.as_markup()
     )
