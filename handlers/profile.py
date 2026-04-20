@@ -4,6 +4,8 @@ Shows tier, accounts, campaigns, referral stats, points, reseller info.
 """
 import logging
 import datetime
+import os
+import httpx
 from aiogram import Router, types, F
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 from aiogram.types import InlineKeyboardButton
@@ -12,6 +14,7 @@ from database import (
     get_user_referral, get_free_limits, get_premium_limits, is_reseller, resellers_col
 )
 from config import ADMINS
+from utils.styled_buttons import send_styled, SB_ROW, build_styled_keyboard
 
 router = Router()
 logger = logging.getLogger("handlers.profile")
@@ -107,16 +110,49 @@ async def cb_menu_profile(call: types.CallbackQuery):
         f"{reseller_section}"
     )
 
-    b = InlineKeyboardBuilder()
+    rows = []
     if res_doc:
-        b.row(
-            InlineKeyboardButton(text="💸 Withdraw INR",    callback_data="res_withdraw_inr"),
-            InlineKeyboardButton(text="⭐ Withdraw Stars",  callback_data="res_withdraw_stars"),
-        )
-        b.row(InlineKeyboardButton(text="🪙 Withdraw Crypto", callback_data="res_withdraw_crypto"))
-        b.row(InlineKeyboardButton(text="◀️ Reseller Panel",  callback_data="menu_reseller"))
-    b.row(InlineKeyboardButton(text="🏠 Main Menu", callback_data="menu_main"))
-    try:
-        await call.message.edit_text(txt, reply_markup=b.as_markup())
-    except Exception:
-        await call.message.answer(txt, reply_markup=b.as_markup())
+        rows += [
+            [
+                SB_ROW("💸 Withdraw INR",   callback_data="res_withdraw_inr",   style="success"),
+                SB_ROW("⭐ Withdraw Stars", callback_data="res_withdraw_stars", style="success"),
+            ],
+            [SB_ROW("🪙 Withdraw Crypto",   callback_data="res_withdraw_crypto", style="success")],
+            [SB_ROW("◀️ Reseller Panel",    callback_data="menu_reseller",       style="success")],
+        ]
+    rows.append([SB_ROW("🏠 Main Menu", callback_data="menu_main", style="primary")])
+
+    tok = os.getenv("BOT_TOKEN")
+    msg = call.message
+    if tok:
+        keyboard = build_styled_keyboard(rows)
+        base = f"https://api.telegram.org/bot{tok}"
+        try:
+            async with httpx.AsyncClient(timeout=15) as client:
+                resp = await client.post(f"{base}/editMessageText", json={
+                    "chat_id": msg.chat.id,
+                    "message_id": msg.message_id,
+                    "text": txt,
+                    "parse_mode": "HTML",
+                    "reply_markup": {"inline_keyboard": keyboard},
+                    "disable_web_page_preview": True,
+                })
+                if resp.json().get("ok"):
+                    return
+        except Exception:
+            pass
+        await send_styled(chat_id=msg.chat.id, text=txt, rows=rows, bot_token=tok)
+    else:
+        b = InlineKeyboardBuilder()
+        if res_doc:
+            b.row(
+                InlineKeyboardButton(text="💸 Withdraw INR",    callback_data="res_withdraw_inr"),
+                InlineKeyboardButton(text="⭐ Withdraw Stars",  callback_data="res_withdraw_stars"),
+            )
+            b.row(InlineKeyboardButton(text="🪙 Withdraw Crypto", callback_data="res_withdraw_crypto"))
+            b.row(InlineKeyboardButton(text="◀️ Reseller Panel",  callback_data="menu_reseller"))
+        b.row(InlineKeyboardButton(text="🏠 Main Menu", callback_data="menu_main"))
+        try:
+            await msg.edit_text(txt, reply_markup=b.as_markup(), parse_mode="HTML")
+        except Exception:
+            await msg.answer(txt, reply_markup=b.as_markup(), parse_mode="HTML")
