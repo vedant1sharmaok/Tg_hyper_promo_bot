@@ -32,6 +32,7 @@ import httpx
 import logging
 import os
 from typing import Optional
+from utils.premium_emoji import safe_text as _safe_text
 
 logger = logging.getLogger("utils.styled_buttons")
 
@@ -39,7 +40,7 @@ _STYLE_MAP = {
     "blue":    "primary",
     "green":   "success",
     "red":     "danger",
-    "orange":  "primary",   # no orange in Telegram — fallback to blue
+    "orange":  "primary",   # no orange in Telegram â fallback to blue
     "primary": "primary",
     "success": "success",
     "danger":  "danger",
@@ -98,8 +99,11 @@ async def send_styled(
     """
     token = bot_token or os.getenv("BOT_TOKEN")
     if not token:
-        logger.error("BOT_TOKEN not set — cannot send styled message")
+        logger.error("BOT_TOKEN not set â cannot send styled message")
         return None
+
+    # Bug 3/4 fix: strip premium emoji tags if bot doesn't have premium
+    text = await _safe_text(text)
 
     keyboard = build_styled_keyboard(rows)
     reply_markup = {"inline_keyboard": keyboard}
@@ -157,6 +161,9 @@ async def edit_styled(
     token = bot_token or os.getenv("BOT_TOKEN")
     if not token:
         return None
+
+    # Bug 3/4 fix: strip premium emoji tags if bot doesn't have premium
+    text = await _safe_text(text)
 
     keyboard = build_styled_keyboard(rows)
     try:
