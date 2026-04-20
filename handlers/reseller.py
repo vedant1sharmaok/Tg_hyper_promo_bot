@@ -18,9 +18,47 @@ from database import (
     resellers_col, withdrawals_col, users_col, get_setting
 )
 from config import ADMINS
+from utils.styled_buttons import send_styled, edit_styled, SB_ROW
 
 router = Router()
 logger = logging.getLogger("handlers.reseller")
+
+
+async def _send_reseller_sub(call, title: str, rows: list):
+    """Edit current message in-place with styled buttons, fallback to new message."""
+    import os, httpx
+    from utils.styled_buttons import build_styled_keyboard
+    tok = os.getenv("BOT_TOKEN")
+    msg = call.message
+    if tok:
+        keyboard = build_styled_keyboard(rows)
+        base = f"https://api.telegram.org/bot{tok}"
+        try:
+            async with httpx.AsyncClient(timeout=15) as client:
+                resp = await client.post(f"{base}/editMessageText", json={
+                    "chat_id": msg.chat.id,
+                    "message_id": msg.message_id,
+                    "text": title,
+                    "parse_mode": "HTML",
+                    "reply_markup": {"inline_keyboard": keyboard},
+                    "disable_web_page_preview": True,
+                })
+                if resp.json().get("ok"):
+                    return
+        except Exception:
+            pass
+        await send_styled(chat_id=msg.chat.id, text=title, rows=rows, bot_token=tok)
+    else:
+        b = InlineKeyboardBuilder()
+        for row in rows:
+            btns = row if isinstance(row, list) else [row]
+            b.row(*[InlineKeyboardButton(
+                text=btn["text"], callback_data=btn.get("callback_data"), url=btn.get("url")
+            ) for btn in btns if btn.get("text")])
+        try:
+            await msg.edit_text(title, reply_markup=b.as_markup(), parse_mode="HTML")
+        except Exception:
+            await msg.answer(title, reply_markup=b.as_markup(), parse_mode="HTML")
 
 
 class ResellerStates(StatesGroup):
@@ -38,15 +76,10 @@ async def cb_menu_reseller(call: types.CallbackQuery):
     uid     = call.from_user.id
     res_doc = await resellers_col.find_one({"uid": uid})
     if not res_doc:
-        try:
-            await call.message.edit_text(
-                "❌ You are not a registered reseller.",
-                reply_markup=InlineKeyboardBuilder().row(
-                    InlineKeyboardButton(text="🏠 Main Menu", callback_data="menu_main")
-                ).as_markup()
-            )
-        except Exception:
-            pass
+        await _send_reseller_sub(call,
+            "❌ You are not a registered reseller.",
+            [[SB_ROW("🏠 Main Menu", callback_data="menu_main", style="primary")]]
+        )
         return
 
     comm_pct     = res_doc.get("commission_pct", 0)
@@ -71,22 +104,20 @@ async def cb_menu_reseller(call: types.CallbackQuery):
         f"  TON: {ton}\n"
         f"  Stars @: {stars_uname}"
     )
-    b = InlineKeyboardBuilder()
-    b.row(
-        InlineKeyboardButton(text="💳 Set UPI ID",      callback_data="res_set_upi"),
-        InlineKeyboardButton(text="🪙 Set TON Wallet",  callback_data="res_set_ton"),
-    )
-    b.row(InlineKeyboardButton(text="⭐ Set Stars @",   callback_data="res_set_stars"))
-    b.row(
-        InlineKeyboardButton(text="💸 Withdraw INR",    callback_data="res_withdraw_inr"),
-        InlineKeyboardButton(text="⭐ Withdraw Stars",  callback_data="res_withdraw_stars"),
-    )
-    b.row(InlineKeyboardButton(text="🪙 Withdraw Crypto", callback_data="res_withdraw_crypto"))
-    b.row(InlineKeyboardButton(text="🏠 Main Menu", callback_data="menu_main"))
-    try:
-        await call.message.edit_text(txt, reply_markup=b.as_markup())
-    except Exception:
-        await call.message.answer(txt, reply_markup=b.as_markup())
+    rows = [
+        [
+            SB_ROW("💳 Set UPI ID",     callback_data="res_set_upi",  style="success"),
+            SB_ROW("🪙 Set TON Wallet", callback_data="res_set_ton",  style="success"),
+        ],
+        [SB_ROW("⭐ Set Stars @",       callback_data="res_set_stars", style="success")],
+        [
+            SB_ROW("💸 Withdraw INR",   callback_data="res_withdraw_inr",   style="primary"),
+            SB_ROW("⭐ Withdraw Stars", callback_data="res_withdraw_stars", style="primary"),
+        ],
+        [SB_ROW("🪙 Withdraw Crypto",   callback_data="res_withdraw_crypto", style="primary")],
+        [SB_ROW("🏠 Main Menu",         callback_data="menu_main",           style="primary")],
+    ]
+    await _send_reseller_sub(call, txt, rows)
 
 
 # ── Set payout info ───────────────────────────────────────────────────────────
@@ -107,9 +138,14 @@ async def cb_res_set_payout(call: types.CallbackQuery, state: FSMContext):
     prompt, new_state, field = prompts[call.data]
     await state.update_data(res_payout_field=field)
     await state.set_state(new_state)
-    b = InlineKeyboardBuilder()
-    b.row(InlineKeyboardButton(text="❌ Cancel", callback_data="menu_reseller"))
-    await call.message.answer(prompt, reply_markup=b.as_markup())
+    rows = [[SB_ROW("❌ Cancel", callback_data="menu_reseller", style="danger")]]
+    tok = os.getenv("BOT_TOKEN")
+    if tok:
+        await send_styled(chat_id=call.message.chat.id, text=prompt, rows=rows, bot_token=tok)
+    else:
+        b = InlineKeyboardBuilder()
+        b.row(InlineKeyboardButton(text="❌ Cancel", callback_data="menu_reseller"))
+        await call.message.answer(prompt, reply_markup=b.as_markup())
 
 
 @router.message(ResellerStates.set_upi)
@@ -121,9 +157,14 @@ async def step_set_payout(msg: types.Message, state: FSMContext):
     field = data.get("res_payout_field")
     val   = msg.text.strip().lstrip("@") if field == "stars_username" else msg.text.strip()
     await resellers_col.update_one({"uid": uid}, {"$set": {field: val}})
-    b = InlineKeyboardBuilder()
-    b.row(InlineKeyboardButton(text="◀️ Reseller Panel", callback_data="menu_reseller"))
-    await msg.answer(f"✅ Updated: <code>{val}</code>", reply_markup=b.as_markup())
+    rows = [[SB_ROW("◀️ Reseller Panel", callback_data="menu_reseller", style="success")]]
+    tok = os.getenv("BOT_TOKEN")
+    if tok:
+        await send_styled(chat_id=msg.chat.id, text=f"✅ Updated: <code>{val}</code>", rows=rows, bot_token=tok)
+    else:
+        b = InlineKeyboardBuilder()
+        b.row(InlineKeyboardButton(text="◀️ Reseller Panel", callback_data="menu_reseller"))
+        await msg.answer(f"✅ Updated: <code>{val}</code>", reply_markup=b.as_markup())
     await state.clear()
 
 
@@ -190,22 +231,18 @@ async def cb_res_withdraw(call: types.CallbackQuery):
         except Exception as e:
             logger.error(f"Withdraw notify admin failed: {e}")
 
-    b = InlineKeyboardBuilder()
-    b.row(InlineKeyboardButton(text="◀️ Reseller Panel", callback_data="menu_reseller"))
-    b.row(InlineKeyboardButton(text="🏠 Main Menu",      callback_data="menu_main"))
-    try:
-        await call.message.edit_text(
-            f"✅ <b>Withdrawal Requested!</b>\n\n"
-            f"Amount: <b>{amount_txt}</b> via <b>{method.upper()}</b>\n"
-            f"Payout to: <code>{payout_info}</code>\n\n"
-            f"Admin will process your request. You'll be notified here.",
-            reply_markup=b.as_markup()
-        )
-    except Exception:
-        await call.message.answer(
-            f"✅ Withdrawal request submitted for {amount_txt}.",
-            reply_markup=b.as_markup()
-        )
+    rows = [
+        [SB_ROW("◀️ Reseller Panel", callback_data="menu_reseller", style="success")],
+        [SB_ROW("🏠 Main Menu",      callback_data="menu_main",     style="primary")],
+    ]
+    await _send_reseller_sub(
+        call,
+        f"✅ <b>Withdrawal Requested!</b>\n\n"
+        f"Amount: <b>{amount_txt}</b> via <b>{method.upper()}</b>\n"
+        f"Payout to: <code>{payout_info}</code>\n\n"
+        f"Admin will process your request. You'll be notified here.",
+        rows
+    )
 
 
 # ── Admin: accept/reject/mark paid ───────────────────────────────────────────
