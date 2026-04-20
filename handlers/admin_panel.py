@@ -966,6 +966,8 @@ async def cb_settings(call: types.CallbackQuery):
     contact    = await get_setting("admin_contact_username", "")
     wm_bot     = await get_setting("watermark_bot_username", "")
     wm_updates = await get_setting("watermark_updates_channel", "")
+    is_premium = str(await get_setting("bot_is_premium", "false")).lower() in ("1", "true", "yes")
+    prem_lbl   = "💎 Premium: ON  ✅" if is_premium else "💎 Premium: OFF ❌"
     b = InlineKeyboardBuilder()
     b.row(
         InlineKeyboardButton(text="🤖 Bot Username",      callback_data="adm_set_botuser"),
@@ -975,6 +977,7 @@ async def cb_settings(call: types.CallbackQuery):
         InlineKeyboardButton(text="🔖 Watermark Bot",     callback_data="adm_set_wm_bot"),
         InlineKeyboardButton(text="📢 Watermark Channel", callback_data="adm_set_wm_updates"),
     )
+    b.row(InlineKeyboardButton(text=prem_lbl, callback_data="adm_toggle_premium"))
     b.row(
         InlineKeyboardButton(text="🔙 Admin Panel", callback_data="adm_back"),
         InlineKeyboardButton(text="🏠 Main Menu",   callback_data="menu_main"),
@@ -985,10 +988,27 @@ async def cb_settings(call: types.CallbackQuery):
         f"📞 Admin Contact: @{contact or 'not set'}\n\n"
         f"<b>Watermark</b> (added to account bio during campaigns):\n"
         f"🔖 Bot tag: @{wm_bot or 'not set'}\n"
-        f"📢 Updates channel: @{wm_updates or 'not set'}"
+        f"📢 Updates channel: @{wm_updates or 'not set'}\n\n"
+        f"<b>Premium Emoji:</b> {'Active — custom emoji tags will render' if is_premium else 'Inactive — emoji tags auto-stripped to Unicode fallbacks'}"
     )
     try: await call.message.edit_text(txt, reply_markup=b.as_markup())
     except Exception: await call.message.answer(txt, reply_markup=b.as_markup())
+
+
+@router.callback_query(F.data == "adm_toggle_premium")
+async def cb_toggle_premium(call: types.CallbackQuery):
+    """Bug 4 fix: Admin can toggle bot premium status to control emoji rendering."""
+    if not is_admin(call.from_user.id): return
+    await call.answer()
+    current = str(await get_setting("bot_is_premium", "false")).lower() in ("1", "true", "yes")
+    new_val = not current
+    await set_setting("bot_is_premium", "true" if new_val else "false")
+    # Invalidate cache so next message renders correctly immediately
+    from utils.premium_emoji import invalidate_premium_cache
+    invalidate_premium_cache()
+    status = "✅ Enabled" if new_val else "❌ Disabled"
+    await call.answer(f"Premium emoji {status}", show_alert=True)
+    await cb_settings(call)  # Refresh the settings page
 
 @router.callback_query(F.data.startswith("adm_set_"))
 async def cb_set_something(call: types.CallbackQuery, state: FSMContext):
