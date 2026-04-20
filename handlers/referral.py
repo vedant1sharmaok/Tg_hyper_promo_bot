@@ -7,6 +7,8 @@ Item 10: Referral system with force-join verification.
 """
 import logging
 import datetime
+import os
+import httpx
 from aiogram import Router, types, F
 from aiogram.filters import Command
 from aiogram.utils.keyboard import InlineKeyboardBuilder
@@ -16,6 +18,7 @@ from database import (
     get_user_referral, add_referral_points, get_setting, set_setting,
     get_force_join_channels,
 )
+from utils.styled_buttons import send_styled, SB_ROW, build_styled_keyboard
 
 router = Router()
 logger = logging.getLogger("handlers.referral")
@@ -122,12 +125,30 @@ async def referral_cmd(msg: types.Message, bot=None):
     settings = await get_referral_settings()
     if not settings["enabled"]:
         return await msg.answer("❌ Referral system is currently disabled.")
+    txt, rows = await build_referral_page(uid, bot or msg.bot)
+    tok = os.getenv("BOT_TOKEN")
+    if tok:
+        await send_styled(chat_id=msg.chat.id, text=txt, rows=rows, bot_token=tok)
+    else:
+        b = InlineKeyboardBuilder()
+        for row in rows:
+            btns = row if isinstance(row, list) else [row]
+            b.row(*[InlineKeyboardButton(
+                text=btn["text"], callback_data=btn.get("callback_data")
+            ) for btn in btns if btn.get("text")])
+        await msg.answer(txt, reply_markup=b.as_markup())
 
+
+async def build_referral_page(uid: int, bot) -> tuple[str, list]:
+    """
+    Build the referral page text + SB_ROW rows.
+    Used by both the /referral command and the menu_referral callback (edit-in-place).
+    """
+    settings = await get_referral_settings()
     bot_uname = await get_setting("bot_username", "")
     if not bot_uname:
         try:
-            _bot = bot or msg.bot
-            me = await _bot.get_me()
+            me = await bot.get_me()
             bot_uname = me.username or "mypromobot"
             await set_setting("bot_username", bot_uname)
         except Exception:
@@ -152,23 +173,24 @@ async def referral_cmd(msg: types.Message, bot=None):
         f"{pending_txt}\n\n"
     )
 
-    b = InlineKeyboardBuilder()
+    rows = []
     if settings["redeem_enabled"]:
         cost = settings["redeem_points"]
         days = settings["redeem_days"]
         txt += f"🎁 Redeem <b>{cost} points</b> → <b>{days} days</b> Premium\n"
         if points >= cost:
-            b.row(InlineKeyboardButton(
-                text=f"🎁 Redeem {cost} pts → {days}d Premium",
-                callback_data="referral_redeem"
-            ))
+            rows.append([SB_ROW(
+                f"🎁 Redeem {cost} pts → {days}d Premium",
+                callback_data="referral_redeem",
+                style="success"
+            )])
         else:
             txt += f"<i>Need {cost - points} more points to redeem.</i>\n"
     else:
         txt += "🎁 <i>Redemption is currently closed.</i>\n"
 
-    b.row(InlineKeyboardButton(text="🏠 Main Menu", callback_data="menu_main"))
-    await msg.answer(txt, reply_markup=b.as_markup())
+    rows.append([SB_ROW("🏠 Main Menu", callback_data="menu_main", style="primary")])
+    return txt, rows
 
 
 @router.callback_query(F.data == "referral_redeem")
@@ -202,11 +224,36 @@ async def cb_referral_redeem(call: types.CallbackQuery):
     )
 
     await call.answer("🎉 Redeemed!", show_alert=True)
-    b = InlineKeyboardBuilder()
-    b.row(InlineKeyboardButton(text="🏠 Main Menu", callback_data="menu_main"))
-    await call.message.answer(
+    rows = [[SB_ROW("🏠 Main Menu", callback_data="menu_main", style="primary")]]
+    tok = os.getenv("BOT_TOKEN")
+    msg = call.message
+    success_txt = (
         f"🎉 <b>Premium Activated!</b>\n\n"
         f"💎 <b>{days} days</b> added via referral points.\n"
-        f"⏳ Expires: {expiry.strftime('%Y-%m-%d')}",
-        reply_markup=b.as_markup()
+        f"⏳ Expires: {expiry.strftime('%Y-%m-%d')}"
     )
+    if tok:
+        from utils.styled_buttons import build_styled_keyboard
+        keyboard = build_styled_keyboard(rows)
+        base = f"https://api.telegram.org/bot{tok}"
+        try:
+            async with httpx.AsyncClient(timeout=15) as client:
+                resp = await client.post(f"{base}/editMessageText", json={
+                    "chat_id": msg.chat.id,
+                    "message_id": msg.message_id,
+                    "text": success_txt,
+                    "parse_mode": "HTML",
+                    "reply_markup": {"inline_keyboard": keyboard},
+                })
+                if resp.json().get("ok"):
+                    return
+        except Exception:
+            pass
+        await send_styled(chat_id=msg.chat.id, text=success_txt, rows=rows, bot_token=tok)
+    else:
+        b = InlineKeyboardBuilder()
+        b.row(InlineKeyboardButton(text="🏠 Main Menu", callback_data="menu_main"))
+        try:
+            await msg.edit_text(success_txt, reply_markup=b.as_markup(), parse_mode="HTML")
+        except Exception:
+            await msg.answer(success_txt, reply_markup=b.as_markup(), parse_mode="HTML")
