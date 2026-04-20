@@ -572,8 +572,9 @@ async def set_lang(call: types.CallbackQuery):
 @router.callback_query(F.data == "menu_referral")
 async def cb_menu_referral(call: types.CallbackQuery):
     await call.answer()
-    from handlers.referral import referral_cmd
-    await referral_cmd(call.message, bot=call.bot)
+    from handlers.referral import build_referral_page
+    txt, rows = await build_referral_page(call.from_user.id, call.bot)
+    await _send_sub(call, txt, rows)
 
 
 # ── Premium ───────────────────────────────────────────────────────────────────
