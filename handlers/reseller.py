@@ -61,6 +61,59 @@ async def _send_reseller_sub(call, title: str, rows: list):
             await msg.answer(title, reply_markup=b.as_markup(), parse_mode="HTML")
 
 
+async def _menu_edit_or_send(call_or_msg, text: str, rows: list):
+    """
+    Edit current message in-place with styled coloured buttons.
+    Chain: editMessageText → editMessageCaption → deleteMessage+send.
+    """
+    import httpx as _httpx, os as _os
+    from utils.styled_buttons import build_styled_keyboard, send_styled
+    tok = _os.getenv("BOT_TOKEN")
+    is_cb  = hasattr(call_or_msg, "message")
+    msg    = call_or_msg.message if is_cb else call_or_msg
+    chat_id    = msg.chat.id
+    message_id = msg.message_id
+    keyboard   = build_styled_keyboard(rows)
+    reply_markup = {"inline_keyboard": keyboard}
+
+    if tok:
+        base = f"https://api.telegram.org/bot{tok}"
+        async with _httpx.AsyncClient(timeout=15) as client:
+            r = await client.post(f"{base}/editMessageText", json={
+                "chat_id": chat_id, "message_id": message_id,
+                "text": text, "parse_mode": "HTML",
+                "reply_markup": reply_markup, "disable_web_page_preview": True,
+            })
+            if r.json().get("ok"): return
+            r2 = await client.post(f"{base}/editMessageCaption", json={
+                "chat_id": chat_id, "message_id": message_id,
+                "caption": text, "parse_mode": "HTML", "reply_markup": reply_markup,
+            })
+            if r2.json().get("ok"): return
+            try:
+                await client.post(f"{base}/deleteMessage",
+                    json={"chat_id": chat_id, "message_id": message_id})
+            except Exception: pass
+        await send_styled(chat_id=chat_id, text=text, rows=rows, bot_token=tok)
+    else:
+        from aiogram.utils.keyboard import InlineKeyboardBuilder
+        from aiogram.types import InlineKeyboardButton
+        b = InlineKeyboardBuilder()
+        for row in rows:
+            btns = row if isinstance(row, list) else [row]
+            b.row(*[InlineKeyboardButton(
+                text=btn["text"], callback_data=btn.get("callback_data"), url=btn.get("url")
+            ) for btn in btns if btn.get("text")])
+        kb = b.as_markup()
+        try:
+            await msg.edit_text(text, reply_markup=kb, parse_mode="HTML")
+        except Exception:
+            try:
+                await msg.edit_caption(caption=text, reply_markup=kb, parse_mode="HTML")
+            except Exception:
+                await msg.answer(text, reply_markup=kb, parse_mode="HTML")
+
+
 class ResellerStates(StatesGroup):
     set_upi     = State()
     set_ton     = State()
@@ -76,7 +129,7 @@ async def cb_menu_reseller(call: types.CallbackQuery):
     uid     = call.from_user.id
     res_doc = await resellers_col.find_one({"uid": uid})
     if not res_doc:
-        await _send_reseller_sub(call,
+        await _menu_edit_or_send(call,
             "❌ You are not a registered reseller.",
             [[SB_ROW("🏠 Main Menu", callback_data="menu_main", style="primary")]]
         )
@@ -117,7 +170,7 @@ async def cb_menu_reseller(call: types.CallbackQuery):
         [SB_ROW("🪙 Withdraw Crypto",   callback_data="res_withdraw_crypto", style="primary")],
         [SB_ROW("🏠 Main Menu",         callback_data="menu_main",           style="primary")],
     ]
-    await _send_reseller_sub(call, txt, rows)
+    await _menu_edit_or_send(call, txt, rows)
 
 
 # ── Set payout info ───────────────────────────────────────────────────────────
@@ -235,7 +288,7 @@ async def cb_res_withdraw(call: types.CallbackQuery):
         [SB_ROW("◀️ Reseller Panel", callback_data="menu_reseller", style="success")],
         [SB_ROW("🏠 Main Menu",      callback_data="menu_main",     style="primary")],
     ]
-    await _send_reseller_sub(
+    await _menu_edit_or_send(
         call,
         f"✅ <b>Withdrawal Requested!</b>\n\n"
         f"Amount: <b>{amount_txt}</b> via <b>{method.upper()}</b>\n"
