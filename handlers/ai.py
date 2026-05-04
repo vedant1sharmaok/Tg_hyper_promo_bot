@@ -91,3 +91,20 @@ async def spam_check(msg: types.Message, state: FSMContext):
     logger.info(f"User {msg.from_user.id} spam score: {score}/7")
     await msg.answer(f"📊 Spam Score: {score}/7\nTrigger words: {', '.join(words) or 'none'}")
     await state.clear()
+
+
+async def handle_ai_inline(call: types.CallbackQuery, state: FSMContext):
+    """Handle AI tool buttons from the inline menu."""
+    action = call.data  # ai_write, ai_translate, ai_variation, ai_score
+    prompts = {
+        "ai_write":     ("waiting_for_topic",       AIStates.waiting_for_topic,       "🧠 What's your promo topic?"),
+        "ai_translate": ("waiting_for_translation", AIStates.waiting_for_translation, "🌐 Send: first line = target language, rest = your text."),
+        "ai_variation": ("waiting_for_variation",   AIStates.waiting_for_variation,   "🔁 Send a message to generate 3 variations:"),
+        "ai_score":     ("waiting_for_spam_check",  AIStates.waiting_for_spam_check,  "🧪 Send a promo message to check its spam score:"),
+    }
+    if action not in prompts:
+        await call.answer("Unknown AI action.", show_alert=True)
+        return
+    _, new_state, prompt = prompts[action]
+    await state.set_state(new_state)
+    await call.message.answer(prompt)
