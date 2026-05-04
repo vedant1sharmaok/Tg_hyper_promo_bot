@@ -514,29 +514,60 @@ async def cb_refresh_acc_selected(call: types.CallbackQuery, state: FSMContext):
         await call.answer("Account not found.", show_alert=True); return
     await state.update_data(_uid=uid, refresh_phone=phone, refresh_session=acc["session_string"])
     await state.set_state(AccountStates.refresh_waiting_otp)
-    # Connect and request new OTP
-    thinking = await call.message.answer(f"â³ Sending new OTP to <code>{phone}</code>...")
+    # Connect and request new OTP â resolve real phone for session-added accounts
+    thinking = await call.message.answer("â³ Connecting to account...", parse_mode="HTML")
     try:
         from telethon import TelegramClient
         from telethon.sessions import StringSession
         from config import API_ID, API_HASH
         client = TelegramClient(StringSession(acc["session_string"]), API_ID, API_HASH)
         await client.connect()
-        sent = await asyncio.wait_for(client.send_code_request(phone), timeout=30)
+        if not await client.is_user_authorized():
+            await thinking.edit_text(
+                "â <b>Session is no longer valid.</b>\n\n"
+                "Please remove this account and add it again via OTP.",
+                parse_mode="HTML"
+            )
+            await client.disconnect(); await state.clear(); return
+        # Resolve the real phone number (accounts added via session have phone="unknown")
+        me = await client.get_me()
+        real_phone = me.phone or phone
+        if not real_phone or real_phone == "unknown":
+            await thinking.edit_text(
+                "â Cannot get phone number from this session.\n"
+                "Please remove and re-add this account.",
+                parse_mode="HTML"
+            )
+            await client.disconnect(); await state.clear(); return
+        # Update DB if phone was previously stored as "unknown"
+        if phone == "unknown":
+            await accounts_col.update_one(
+                {"owner_id": uid, "session_string": acc["session_string"]},
+                {"$set": {"phone": real_phone}}
+            )
+            await state.update_data(refresh_phone=real_phone)
+        masked = f"{real_phone[:4]}****{real_phone[-3:]}"
+        await thinking.edit_text(f"â³ Sending OTP to <code>{masked}</code>...", parse_mode="HTML")
+        sent = await asyncio.wait_for(client.send_code_request(real_phone), timeout=30)
         refresh_login_data[uid] = {
-            "phone": phone,
+            "phone": real_phone,
             "client": client,
             "phone_code_hash": sent.phone_code_hash,
             "otp_digits": "",
         }
         await thinking.delete()
         sm = await call.message.answer(
-            "ð© <b>New OTP sent to your Telegram DMs!</b>\n\nTap the digits below:",
-            reply_markup=make_refresh_numpad("")
+            f"ð© <b>OTP sent to <code>{masked}</code>!</b>\n\n"
+            "Check your Telegram DMs and tap the digits below:",
+            reply_markup=make_refresh_numpad(""),
+            parse_mode="HTML"
         )
         refresh_login_data[uid]["otp_message_id"] = sm.message_id
     except Exception as e:
-        try: await thinking.edit_text(f"â Failed to send OTP: <code>{e}</code>")
+        err = str(e)
+        if "Cannot send requests while disconnected" in err:
+            err = "Session disconnected. Please remove and re-add this account."
+        try: await thinking.edit_text(f"â Failed: <code>{err}</code>", parse_mode="HTML")
         except Exception: pass
         await state.clear()
         refresh_login_data.pop(uid, None)
