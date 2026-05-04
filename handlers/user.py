@@ -208,23 +208,32 @@ async def send_main_menu(msg_or_call, uid, bot):
         reply_markup = {"inline_keyboard": keyboard}
         base = f"https://api.telegram.org/bot{tok}"
 
-        if is_callback and not fid:
-            # Try editing current text message in-place
-            try:
-                async with httpx.AsyncClient(timeout=15) as client:
-                    resp = await client.post(f"{base}/editMessageText", json={
-                        "chat_id": chat_id,
-                        "message_id": msg_obj.message_id,
-                        "text": cap,
-                        "parse_mode": "HTML",
-                        "reply_markup": reply_markup,
-                        "disable_web_page_preview": True,
+        if is_callback:
+            mid = msg_obj.message_id
+            async with httpx.AsyncClient(timeout=15) as client:
+                # 1. Try text-edit (works when current message is plain text)
+                if not fid:
+                    r = await client.post(f"{base}/editMessageText", json={
+                        "chat_id": chat_id, "message_id": mid,
+                        "text": cap, "parse_mode": "HTML",
+                        "reply_markup": reply_markup, "disable_web_page_preview": True,
                     })
-                    if resp.json().get("ok"):
+                    if r.json().get("ok"):
                         return
-            except Exception:
-                pass
-        # Send new (media menu or fallback)
+                # 2. Try caption-edit (works when current message has media)
+                r2 = await client.post(f"{base}/editMessageCaption", json={
+                    "chat_id": chat_id, "message_id": mid,
+                    "caption": cap, "parse_mode": "HTML", "reply_markup": reply_markup,
+                })
+                if r2.json().get("ok"):
+                    return
+                # 3. Delete old + send new (last resort, keeps chat clean)
+                try:
+                    await client.post(f"{base}/deleteMessage",
+                        json={"chat_id": chat_id, "message_id": mid})
+                except Exception:
+                    pass
+        # Send new (first open, or after delete)
         await send_styled(
             chat_id=chat_id, text=cap, rows=rows, bot_token=tok,
             photo_file_id=fid if mtype == "photo" else None,
@@ -299,34 +308,28 @@ async def _send_sub(call_or_msg, title: str, rows: list):
         reply_markup = {"inline_keyboard": keyboard}
         base = f"https://api.telegram.org/bot{tok}"
 
-        # Try edit first (works for text messages)
-        try:
-            async with httpx.AsyncClient(timeout=15) as client:
-                resp = await client.post(f"{base}/editMessageText", json={
-                    "chat_id": chat_id,
-                    "message_id": message_id,
-                    "text": title,
-                    "parse_mode": "HTML",
-                    "reply_markup": reply_markup,
-                    "disable_web_page_preview": True,
-                })
-                data = resp.json()
-                if data.get("ok"):
-                    return
-                # If edit failed because it's a media message, edit caption
-                if "there is no text" in str(data).lower() or "caption" in str(data).lower():
-                    resp2 = await client.post(f"{base}/editMessageCaption", json={
-                        "chat_id": chat_id,
-                        "message_id": message_id,
-                        "caption": title,
-                        "parse_mode": "HTML",
-                        "reply_markup": reply_markup,
-                    })
-                    if resp2.json().get("ok"):
-                        return
-        except Exception:
-            pass
-        # Fallback: send new message
+        async with httpx.AsyncClient(timeout=15) as client:
+            # 1. Try text-edit
+            r = await client.post(f"{base}/editMessageText", json={
+                "chat_id": chat_id, "message_id": message_id,
+                "text": title, "parse_mode": "HTML",
+                "reply_markup": reply_markup, "disable_web_page_preview": True,
+            })
+            if r.json().get("ok"):
+                return
+            # 2. Try caption-edit (media message)
+            r2 = await client.post(f"{base}/editMessageCaption", json={
+                "chat_id": chat_id, "message_id": message_id,
+                "caption": title, "parse_mode": "HTML", "reply_markup": reply_markup,
+            })
+            if r2.json().get("ok"):
+                return
+            # 3. Delete + send new
+            try:
+                await client.post(f"{base}/deleteMessage",
+                    json={"chat_id": chat_id, "message_id": message_id})
+            except Exception:
+                pass
         await send_styled(chat_id=chat_id, text=title, rows=rows, bot_token=tok)
     else:
         try:
@@ -655,10 +658,38 @@ async def cb_menu_premium(call: types.CallbackQuery):
         InlineKeyboardButton(text="📩 Contact Admin",  callback_data="pay_admin_contact"),
     )
     b.row(InlineKeyboardButton(text="🏠 Main Menu", callback_data="menu_main"))
-    try:
-        await call.message.edit_text(txt + promo_txt, reply_markup=b.as_markup())
-    except Exception:
-        await call.message.answer(txt + promo_txt, reply_markup=b.as_markup())
+    kb = b.as_markup()
+    tok = os.getenv("BOT_TOKEN")
+    if tok:
+        import httpx
+        from utils.styled_buttons import build_styled_keyboard
+        base = f"https://api.telegram.org/bot{tok}"
+        # Payment menus use plain buttons (URLs needed) but still edit in-place
+        plain_kb = {"inline_keyboard": kb.inline_keyboard}
+        async with httpx.AsyncClient(timeout=15) as client:
+            r = await client.post(f"{base}/editMessageText", json={
+                "chat_id": call.message.chat.id,
+                "message_id": call.message.message_id,
+                "text": txt + promo_txt, "parse_mode": "HTML",
+                "reply_markup": plain_kb, "disable_web_page_preview": True,
+            })
+            if r.json().get("ok"): return
+            r2 = await client.post(f"{base}/editMessageCaption", json={
+                "chat_id": call.message.chat.id,
+                "message_id": call.message.message_id,
+                "caption": txt + promo_txt, "parse_mode": "HTML", "reply_markup": plain_kb,
+            })
+            if r2.json().get("ok"): return
+            try:
+                await client.post(f"{base}/deleteMessage", json={
+                    "chat_id": call.message.chat.id, "message_id": call.message.message_id})
+            except Exception: pass
+        await call.message.answer(txt + promo_txt, reply_markup=kb)
+    else:
+        try:
+            await call.message.edit_text(txt + promo_txt, reply_markup=kb)
+        except Exception:
+            await call.message.answer(txt + promo_txt, reply_markup=kb)
 
 
 @router.callback_query(F.data.startswith("pay_plan_"))
