@@ -9,6 +9,7 @@ from telethon.errors import FloodWaitError
 from telethon.tl.types import KeyboardButtonRow, KeyboardButtonUrl
 from config import API_ID, API_HASH
 from database import db, add_free_usage_seconds, get_free_tier_settings
+from utils.premium_emoji import safe_text as _safe_text, strip_premium_emojis
 
 logger       = logging.getLogger("services.dispatcher")
 accounts_col = db.accounts
@@ -59,7 +60,9 @@ async def dispatch_campaign(campaign):
     Item 14: updates last_run_at on every cycle.
     """
     groups       = campaign.get("target_groups", [])
-    text         = campaign.get("text", "")
+    raw_text     = campaign.get("text", "")
+    # Issue 4: strip premium emoji if bot is not premium
+    text         = await _safe_text(raw_text)
     media_id     = campaign.get("media_path")
     media_type   = campaign.get("media_type")
     account_ids  = campaign["accounts_used"]
@@ -178,23 +181,46 @@ async def dispatch_campaign(campaign):
                         buf = io.BytesIO(media_bytes)
                         buf.name = f"media{ext}"
                         force_document = media_type in ("document", "audio", "voice")
-                        # Item 9: parse_mode='html' for premium emoji support
-                        sent = await client.send_file(
-                            group, buf,
-                            caption=text,
-                            buttons=tl_buttons,
-                            force_document=force_document,
-                            parse_mode='html',
-                        )
+                        # Issue 4: try html (premium emoji), fall back if rejected
+                        try:
+                            sent = await client.send_file(
+                                group, buf,
+                                caption=text,
+                                buttons=tl_buttons,
+                                force_document=force_document,
+                                parse_mode='html',
+                            )
+                        except Exception as _ee:
+                            if any(k in str(_ee).lower() for k in ("emoji","entities","unsupported")):
+                                sent = await client.send_file(
+                                    group, buf,
+                                    caption=strip_premium_emojis(text),
+                                    buttons=tl_buttons,
+                                    force_document=force_document,
+                                    parse_mode='html',
+                                )
+                            else:
+                                raise
 
                     else:
-                        # Item 9: parse_mode='html' supports <emoji id="...">emoji</emoji>
-                        sent = await client.send_message(
-                            group, text,
-                            buttons=tl_buttons,
-                            link_preview=False,
-                            parse_mode='html',
-                        )
+                        # Issue 4: try html (premium emoji), fall back if rejected
+                        try:
+                            sent = await client.send_message(
+                                group, text,
+                                buttons=tl_buttons,
+                                link_preview=False,
+                                parse_mode='html',
+                            )
+                        except Exception as _ee:
+                            if any(k in str(_ee).lower() for k in ("emoji","entities","unsupported")):
+                                sent = await client.send_message(
+                                    group, strip_premium_emojis(text),
+                                    buttons=tl_buttons,
+                                    link_preview=False,
+                                    parse_mode='html',
+                                )
+                            else:
+                                raise
 
                     # Auto-reply watcher
                     if auto_reply_enabled and auto_reply_msg and sent:
