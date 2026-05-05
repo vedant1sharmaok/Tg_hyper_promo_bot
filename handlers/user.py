@@ -659,30 +659,49 @@ async def cb_menu_premium(call: types.CallbackQuery):
     )
     b.row(InlineKeyboardButton(text="🏠 Main Menu", callback_data="menu_main"))
     kb = b.as_markup()
+
+    # Convert aiogram keyboard to plain JSON-serializable dicts for raw API calls
+    def _kb_to_dict(markup):
+        result = []
+        for row in markup.inline_keyboard:
+            row_list = []
+            for btn in row:
+                d = {"text": btn.text}
+                if btn.callback_data: d["callback_data"] = btn.callback_data
+                if btn.url:           d["url"]           = btn.url
+                if btn.pay:           d["pay"]           = btn.pay
+                row_list.append(d)
+            result.append(row_list)
+        return {"inline_keyboard": result}
+
+    import httpx
     tok = os.getenv("BOT_TOKEN")
     if tok:
-        import httpx
-        from utils.styled_buttons import build_styled_keyboard
-        base = f"https://api.telegram.org/bot{tok}"
-        # Payment menus use plain buttons (URLs needed) but still edit in-place
-        plain_kb = {"inline_keyboard": kb.inline_keyboard}
+        base    = f"https://api.telegram.org/bot{tok}"
+        full_txt = txt + promo_txt
+        plain_kb = _kb_to_dict(kb)
         async with httpx.AsyncClient(timeout=15) as client:
+            # 1. Try edit text
             r = await client.post(f"{base}/editMessageText", json={
                 "chat_id": call.message.chat.id,
                 "message_id": call.message.message_id,
-                "text": txt + promo_txt, "parse_mode": "HTML",
+                "text": full_txt, "parse_mode": "HTML",
                 "reply_markup": plain_kb, "disable_web_page_preview": True,
             })
             if r.json().get("ok"): return
+            # 2. Try caption edit (if current message has media)
             r2 = await client.post(f"{base}/editMessageCaption", json={
                 "chat_id": call.message.chat.id,
                 "message_id": call.message.message_id,
-                "caption": txt + promo_txt, "parse_mode": "HTML", "reply_markup": plain_kb,
+                "caption": full_txt, "parse_mode": "HTML", "reply_markup": plain_kb,
             })
             if r2.json().get("ok"): return
+            # 3. Delete old + send new
             try:
                 await client.post(f"{base}/deleteMessage", json={
-                    "chat_id": call.message.chat.id, "message_id": call.message.message_id})
+                    "chat_id": call.message.chat.id,
+                    "message_id": call.message.message_id,
+                })
             except Exception: pass
         await call.message.answer(txt + promo_txt, reply_markup=kb)
     else:
