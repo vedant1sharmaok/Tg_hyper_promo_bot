@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import datetime
 from aiogram import Router, types, F
@@ -72,6 +73,10 @@ def admin_panel_keyboard() -> InlineKeyboardMarkup:
         InlineKeyboardButton(text="⏱️ Free Tier Config",  callback_data="adm_free_tier"),
         InlineKeyboardButton(text="🤝 Reseller Mgmt",     callback_data="adm_resellers"),
     )
+    b.row(
+        InlineKeyboardButton(text="📥 Bulk Join Channel", callback_data="adm_bulk_join"),
+        InlineKeyboardButton(text="🤖 Bulk Start Bot",    callback_data="adm_bulk_start"),
+    )
     b.row(InlineKeyboardButton(text="🏠 Main Menu",       callback_data="menu_main"))
     return b.as_markup()
 
@@ -105,6 +110,8 @@ class AdminStates(StatesGroup):
     cleanlogs_days     = State()
     reseller_add_uid   = State()
     reseller_edit      = State()
+    bulk_join_link     = State()   # bulk join: waiting for channel/group link
+    bulk_start_link    = State()   # bulk start: waiting for bot link
 
 # ── /panel ────────────────────────────────────────────────────────────────────
 
@@ -2056,6 +2063,326 @@ async def cb_reseller_defaults(call: types.CallbackQuery, state: FSMContext):
         "Set default commission and discount for new resellers:\n"
         "Example: <code>10, 5</code> (10% commission, 5% user discount)"
     )
+
+
+
+
+
+# ═══════════════════════════════════════════════════════════════
+# BULK JOIN CHANNEL / GROUP
+# ═══════════════════════════════════════════════════════════════
+
+@router.callback_query(F.data == "adm_bulk_join")
+async def cb_adm_bulk_join(call: types.CallbackQuery, state: FSMContext):
+    if not is_admin(call.from_user.id): return
+    await call.answer()
+    await state.set_state(AdminStates.bulk_join_link)
+    b = InlineKeyboardBuilder()
+    b.row(InlineKeyboardButton(text="❌ Cancel", callback_data="adm_back"))
+    txt = (
+        "📥 <b>Bulk Join Channel / Group</b>\n\n"
+        "Send the channel/group link or @username:\n"
+        "Examples:\n"
+        "  <code>https://t.me/mychannel</code>\n"
+        "  <code>https://t.me/+AbCdEfGhIjK</code>  (private invite)\n"
+        "  <code>@mychannel</code>\n\n"
+        "<i>All accounts will join with a 1-minute gap between each.</i>"
+    )
+    try:
+        await call.message.edit_text(txt, reply_markup=b.as_markup())
+    except Exception:
+        await call.message.answer(txt, reply_markup=b.as_markup())
+
+
+@router.message(AdminStates.bulk_join_link)
+async def step_bulk_join_link(msg: types.Message, state: FSMContext):
+    if not is_admin(msg.from_user.id): await state.clear(); return
+    link = msg.text.strip()
+    await state.clear()
+
+    private_match = re.search(r't\.me/\+([A-Za-z0-9_-]+)', link)
+    public_match  = re.search(r't\.me/([A-Za-z0-9_]+)', link) or re.search(r'@([A-Za-z0-9_]+)', link)
+
+    if private_match:
+        entity  = private_match.group(1)
+        display = f"private link (+{private_match.group(1)[:8]}...)"
+        is_private = True
+    elif public_match:
+        entity  = public_match.group(1).lstrip("@")
+        display = f"@{entity}"
+        is_private = False
+    else:
+        await msg.answer("❌ Invalid link. Send a t.me link or @username.", reply_markup=_back())
+        return
+
+    accounts = await accounts_col.find({}).to_list(500)
+    if not accounts:
+        await msg.answer("❌ No accounts found in the database.", reply_markup=_back())
+        return
+
+    total = len(accounts)
+    progress_msg = await msg.answer(
+        f"📥 <b>Bulk Join started</b>\n\n"
+        f"Target: <b>{display}</b>\n"
+        f"Accounts: <b>{total}</b>\n\n"
+        f"⏳ Starting in 3 seconds..."
+    )
+    await asyncio.sleep(3)
+
+    results = {"joined": [], "already": [], "failed": []}
+
+    from telethon import TelegramClient
+    from telethon.sessions import StringSession
+    from telethon.tl.functions.channels import JoinChannelRequest
+    from telethon.tl.functions.messages import ImportChatInviteRequest
+    from telethon.errors import UserAlreadyParticipantError, FloodWaitError
+    from config import API_ID, API_HASH
+
+    for i, acc in enumerate(accounts, 1):
+        phone   = acc.get("phone", "unknown")
+        uname   = acc.get("username", "")
+        label   = f"@{uname}" if uname and uname != "unknown" else phone
+
+        done_bar = "▓" * i + "░" * (total - i)
+        pct = int(i / total * 100)
+        prog = (
+            f"📥 <b>Bulk Join Progress</b>\n"
+            f"Target: <b>{display}</b>\n\n"
+            f"[{done_bar}] {pct}%\n"
+            f"Account {i}/{total}: <code>{label}</code>\n\n"
+            f"✅ Joined:  {len(results['joined'])}\n"
+            f"⚠️ Already: {len(results['already'])}\n"
+            f"❌ Failed:  {len(results['failed'])}"
+        )
+        try: await progress_msg.edit_text(prog)
+        except Exception: pass
+
+        client = TelegramClient(StringSession(acc.get("session_string", "")), API_ID, API_HASH)
+        try:
+            await client.connect()
+            if not await client.is_user_authorized():
+                results["failed"].append(f"{label} (unauthorized)")
+            elif is_private:
+                try:
+                    await client(ImportChatInviteRequest(entity))
+                    results["joined"].append(label)
+                except UserAlreadyParticipantError:
+                    results["already"].append(label)
+                except Exception as e:
+                    results["failed"].append(f"{label} ({_short_err(e)})")
+            else:
+                try:
+                    await client(JoinChannelRequest(entity))
+                    results["joined"].append(label)
+                except UserAlreadyParticipantError:
+                    results["already"].append(label)
+                except Exception as e:
+                    results["failed"].append(f"{label} ({_short_err(e)})")
+        except FloodWaitError as e:
+            results["failed"].append(f"{label} (flood {e.seconds}s)")
+        except Exception as e:
+            results["failed"].append(f"{label} ({_short_err(e)})")
+        finally:
+            try: await client.disconnect()
+            except Exception: pass
+
+        if i < total:
+            for remaining in range(60, 0, -10):
+                try:
+                    await progress_msg.edit_text(
+                        prog + f"\n\n⏱️ Next account in <b>{remaining}s</b>..."
+                    )
+                except Exception: pass
+                await asyncio.sleep(10)
+
+    report = _build_report(
+        title="📥 <b>Bulk Join Complete!</b>",
+        display=display,
+        total=total,
+        rows=[
+            ("Joined",   "✅", results["joined"]),
+            ("Already",  "⚠️", results["already"]),
+            ("Failed",   "❌", results["failed"]),
+        ]
+    )
+    try: await progress_msg.edit_text(report, reply_markup=_back())
+    except Exception: await msg.answer(report, reply_markup=_back())
+
+
+# ═══════════════════════════════════════════════════════════════
+# BULK START BOT
+# ═══════════════════════════════════════════════════════════════
+
+@router.callback_query(F.data == "adm_bulk_start")
+async def cb_adm_bulk_start(call: types.CallbackQuery, state: FSMContext):
+    if not is_admin(call.from_user.id): return
+    await call.answer()
+    await state.set_state(AdminStates.bulk_start_link)
+    b = InlineKeyboardBuilder()
+    b.row(InlineKeyboardButton(text="❌ Cancel", callback_data="adm_back"))
+    txt = (
+        "🤖 <b>Bulk Start Bot</b>\n\n"
+        "Send the bot link:\n"
+        "Examples:\n"
+        "  <code>https://t.me/mybot</code>\n"
+        "  <code>https://t.me/mybot?start=ref123</code>\n"
+        "  <code>@mybot</code>\n\n"
+        "<i>All accounts will send /start with a 1-minute gap between each.</i>"
+    )
+    try:
+        await call.message.edit_text(txt, reply_markup=b.as_markup())
+    except Exception:
+        await call.message.answer(txt, reply_markup=b.as_markup())
+
+
+@router.message(AdminStates.bulk_start_link)
+async def step_bulk_start_link(msg: types.Message, state: FSMContext):
+    if not is_admin(msg.from_user.id): await state.clear(); return
+    link = msg.text.strip()
+    await state.clear()
+
+    m = re.search(r't\.me/([A-Za-z0-9_]+)(?:\?start=([A-Za-z0-9_\-]+))?', link)
+    if not m:
+        m2 = re.search(r'@([A-Za-z0-9_]+)', link)
+        if m2:
+            bot_username = m2.group(1)
+            start_param  = None
+        else:
+            await msg.answer("❌ Invalid bot link. Send a t.me link or @username.", reply_markup=_back())
+            return
+    else:
+        bot_username = m.group(1)
+        start_param  = m.group(2)
+
+    display = f"@{bot_username}"
+    if start_param:
+        display += f"?start={start_param}"
+
+    accounts = await accounts_col.find({}).to_list(500)
+    if not accounts:
+        await msg.answer("❌ No accounts found.", reply_markup=_back())
+        return
+
+    total = len(accounts)
+    progress_msg = await msg.answer(
+        f"🤖 <b>Bulk Start Bot started</b>\n\n"
+        f"Target: <b>{display}</b>\n"
+        f"Accounts: <b>{total}</b>\n\n"
+        f"⏳ Starting in 3 seconds..."
+    )
+    await asyncio.sleep(3)
+
+    results = {"started": [], "failed": []}
+
+    from telethon import TelegramClient
+    from telethon.sessions import StringSession
+    from telethon.tl.functions.messages import StartBotRequest
+    from telethon.errors import FloodWaitError
+    from config import API_ID, API_HASH
+
+    for i, acc in enumerate(accounts, 1):
+        phone  = acc.get("phone", "unknown")
+        uname  = acc.get("username", "")
+        label  = f"@{uname}" if uname and uname != "unknown" else phone
+
+        done_bar = "▓" * i + "░" * (total - i)
+        pct = int(i / total * 100)
+        prog = (
+            f"🤖 <b>Bulk Start Progress</b>\n"
+            f"Target: <b>{display}</b>\n\n"
+            f"[{done_bar}] {pct}%\n"
+            f"Account {i}/{total}: <code>{label}</code>\n\n"
+            f"✅ Started: {len(results['started'])}\n"
+            f"❌ Failed:  {len(results['failed'])}"
+        )
+        try: await progress_msg.edit_text(prog)
+        except Exception: pass
+
+        client = TelegramClient(StringSession(acc.get("session_string", "")), API_ID, API_HASH)
+        try:
+            await client.connect()
+            if not await client.is_user_authorized():
+                results["failed"].append(f"{label} (unauthorized)")
+            else:
+                bot_entity = await client.get_entity(bot_username)
+                if start_param:
+                    await client(StartBotRequest(
+                        bot=bot_entity,
+                        peer=bot_entity,
+                        start_param=start_param,
+                    ))
+                else:
+                    await client.send_message(bot_entity, "/start")
+                results["started"].append(label)
+        except FloodWaitError as e:
+            results["failed"].append(f"{label} (flood {e.seconds}s)")
+        except Exception as e:
+            results["failed"].append(f"{label} ({_short_err(e)})")
+        finally:
+            try: await client.disconnect()
+            except Exception: pass
+
+        if i < total:
+            for remaining in range(60, 0, -10):
+                try:
+                    await progress_msg.edit_text(
+                        prog + f"\n\n⏱️ Next account in <b>{remaining}s</b>..."
+                    )
+                except Exception: pass
+                await asyncio.sleep(10)
+
+    report = _build_report(
+        title="🤖 <b>Bulk Start Complete!</b>",
+        display=display,
+        total=total,
+        rows=[
+            ("Started", "✅", results["started"]),
+            ("Failed",  "❌", results["failed"]),
+        ]
+    )
+    try: await progress_msg.edit_text(report, reply_markup=_back())
+    except Exception: await msg.answer(report, reply_markup=_back())
+
+
+# ── Shared helpers ────────────────────────────────────────────
+
+def _build_report(title: str, display: str, total: int, rows: list) -> str:
+    """Build a final report string from result rows."""
+    lines = [title, f"Target: <b>{display}</b>", ""]
+    for label, icon, items in rows:
+        lines.append(f"{icon} <b>{label}:</b> {len(items)}/{total}")
+    lines.append("")
+    for label, icon, items in rows:
+        if items:
+            sample = items[:10]
+            lines.append(f"{icon} <b>{label} accounts:</b>")
+            lines.extend(f"  • {a}" for a in sample)
+            if len(items) > 10:
+                lines.append(f"  … and {len(items)-10} more")
+            lines.append("")
+    return "\n".join(lines)
+
+
+def _short_err(e: Exception) -> str:
+    """Short human-readable error for Telethon errors."""
+    s = str(e)
+    for pat, lbl in [
+        ("INVITE_HASH_EXPIRED",   "invite expired"),
+        ("INVITE_HASH_INVALID",   "invalid invite"),
+        ("CHANNELS_TOO_MUCH",     "too many channels"),
+        ("USER_BANNED_IN_CHANNEL","user banned"),
+        ("CHANNEL_PRIVATE",       "channel private"),
+        ("USERNAME_INVALID",      "invalid username"),
+        ("USERNAME_NOT_OCCUPIED", "username not found"),
+        ("BOT_METHOD_INVALID",    "not a bot"),
+        ("BOT_INVALID",           "not a bot"),
+        ("UserDeactivatedBan",    "account banned"),
+        ("AUTH_KEY_UNREGISTERED", "session expired"),
+        ("SESSION_REVOKED",       "session revoked"),
+    ]:
+        if pat in s: return lbl
+    return s[:40].strip()
+
 
 def register_admin_handlers(dp):
     dp.include_router(router)
