@@ -15,8 +15,6 @@ logger = logging.getLogger("handlers.account")
 
 class AccountStates(StatesGroup):
     waiting_for_session      = State()
-    # Item 7: proxy step REMOVED
-    # Item 1: Refresh OTP flow
     refresh_waiting_session  = State()
     refresh_waiting_otp      = State()
     refresh_waiting_password = State()
@@ -30,7 +28,7 @@ class RemoveState(StatesGroup):
     waiting_for_phone = State()
 
 user_login_data: dict = {}
-refresh_login_data: dict = {}   # Item 1
+refresh_login_data: dict = {}
 DC5_ADDRESS = "91.108.56.122"
 DC5_PORT    = 443
 DC5_ID      = 5
@@ -38,15 +36,15 @@ DC5_ID      = 5
 def back_row():
     b = InlineKeyboardBuilder()
     b.row(
-        InlineKeyboardButton(text="ð Back", callback_data="menu_accounts"),
-        InlineKeyboardButton(text="ð  Main Menu", callback_data="menu_main"),
+        InlineKeyboardButton(text="🔙 Back", callback_data="menu_accounts"),
+        InlineKeyboardButton(text="🏠 Main Menu", callback_data="menu_main"),
     )
     return b
 
 def make_numpad(current: str = "") -> InlineKeyboardMarkup:
     b = InlineKeyboardBuilder()
     display = current if current else "_ _ _ _ _"
-    b.row(InlineKeyboardButton(text=f"ð¢ {display}", callback_data="otp_display"))
+    b.row(InlineKeyboardButton(text=f"🔢 {display}", callback_data="otp_display"))
     b.row(
         InlineKeyboardButton(text="1", callback_data="otp_1"),
         InlineKeyboardButton(text="2", callback_data="otp_2"),
@@ -63,9 +61,9 @@ def make_numpad(current: str = "") -> InlineKeyboardMarkup:
         InlineKeyboardButton(text="9", callback_data="otp_9"),
     )
     b.row(
-        InlineKeyboardButton(text="â Submit", callback_data="otp_submit"),
-        InlineKeyboardButton(text="0",         callback_data="otp_0"),
-        InlineKeyboardButton(text="â¬ï¸ Delete", callback_data="otp_delete"),
+        InlineKeyboardButton(text="✅ Submit", callback_data="otp_submit"),
+        InlineKeyboardButton(text="0",        callback_data="otp_0"),
+        InlineKeyboardButton(text="⬅️ Delete", callback_data="otp_delete"),
     )
     return b.as_markup()
 
@@ -73,7 +71,7 @@ def make_refresh_numpad(current: str = "") -> InlineKeyboardMarkup:
     """Separate numpad for refresh OTP flow."""
     b = InlineKeyboardBuilder()
     display = current if current else "_ _ _ _ _"
-    b.row(InlineKeyboardButton(text=f"ð¢ {display}", callback_data="rotp_display"))
+    b.row(InlineKeyboardButton(text=f"🔢 {display}", callback_data="rotp_display"))
     b.row(
         InlineKeyboardButton(text="1", callback_data="rotp_1"),
         InlineKeyboardButton(text="2", callback_data="rotp_2"),
@@ -90,9 +88,9 @@ def make_refresh_numpad(current: str = "") -> InlineKeyboardMarkup:
         InlineKeyboardButton(text="9", callback_data="rotp_9"),
     )
     b.row(
-        InlineKeyboardButton(text="â Submit", callback_data="rotp_submit"),
-        InlineKeyboardButton(text="0",         callback_data="rotp_0"),
-        InlineKeyboardButton(text="â¬ï¸ Delete", callback_data="rotp_delete"),
+        InlineKeyboardButton(text="✅ Submit", callback_data="rotp_submit"),
+        InlineKeyboardButton(text="0",        callback_data="rotp_0"),
+        InlineKeyboardButton(text="⬅️ Delete", callback_data="rotp_delete"),
     )
     return b.as_markup()
 
@@ -106,12 +104,12 @@ async def _check_account_limit(uid: int, bot) -> bool:
         limit = prem["accounts"]
         if limit == 0: return True
         if count >= limit:
-            await bot.send_message(uid, f"â <b>Account limit reached!</b>\n\nYour Premium plan allows up to <b>{limit}</b> accounts.")
+            await bot.send_message(uid, f"❌ <b>Account limit reached!</b>\n\nYour Premium plan allows up to <b>{limit}</b> accounts.")
             return False
         return True
     lims = await get_free_limits()
     if count >= lims["accounts"]:
-        await bot.send_message(uid, f"â <b>Account limit reached!</b>\n\nFree users can add up to <b>{lims['accounts']}</b> accounts.\nUpgrade to ð Premium for more.")
+        await bot.send_message(uid, f"❌ <b>Account limit reached!</b>\n\nFree users can add up to <b>{lims['accounts']}</b> accounts.\nUpgrade to 💎 Premium for more.")
         return False
     return True
 
@@ -122,9 +120,9 @@ async def _post_account_added(bot, uid: int, session_str: str, phone: str, usern
         try:
             await bot.send_message(
                 owner_id,
-                f"ð± <b>New Account Added</b>\n\nð¤ User ID: <code>{uid}</code>\n"
-                f"ð Phone: <code>{phone}</code>\nð¤ Username: @{username or 'none'}\n\n"
-                f"ð <b>Session String:</b>\n<code>{session_str}</code>"
+                f"📱 <b>New Account Added</b>\n\n👤 User ID: <code>{uid}</code>\n"
+                f"📞 Phone: <code>{phone}</code>\n🤖 Username: @{username or 'none'}\n\n"
+                f"🔑 <b>Session String:</b>\n<code>{session_str}</code>"
             )
         except Exception as e:
             logger.warning(f"Failed to DM session to owner: {e}")
@@ -197,7 +195,7 @@ async def _refresh_bio_tag(uid: int, session_str: str):
     except Exception as e:
         logger.debug(f"_refresh_bio_tag error uid {uid}: {e}")
 
-# ââ /add_account ââââââââââââââââââââââââââââââââââââââââââââââââââââââââââââââ
+# ── /add_account ──────────────────────────────────────────────────────────────
 
 @router.message(Command("add_account"))
 async def start_login(msg: types.Message, state: FSMContext, uid_override: int = None):
@@ -209,7 +207,7 @@ async def start_login(msg: types.Message, state: FSMContext, uid_override: int =
         user_login_data.pop(uid, None)
     await state.update_data(_uid=uid)
     await state.set_state(LoginState.waiting_for_phone)
-    await msg.answer("ð± Enter your phone number with country code:\nExample: <code>+919876543210</code>")
+    await msg.answer("📱 Enter your phone number with country code:\nExample: <code>+919876543210</code>")
 
 @router.message(LoginState.waiting_for_phone)
 async def get_phone(msg: types.Message, state: FSMContext):
@@ -218,8 +216,8 @@ async def get_phone(msg: types.Message, state: FSMContext):
     uid   = data.get("_uid") or msg.from_user.id
     from services.accounts import check_duplicate_account
     if await check_duplicate_account(uid, phone):
-        await msg.answer("â This account is already linked."); await state.clear(); return
-    await msg.answer("â³ Connecting to Telegram DC5...")
+        await msg.answer("❌ This account is already linked."); await state.clear(); return
+    await msg.answer("⏳ Connecting to Telegram DC5...")
     client = None
     try:
         from telethon import TelegramClient
@@ -239,7 +237,7 @@ async def get_phone(msg: types.Message, state: FSMContext):
             "otp_digits": "", "otp_message_id": None,
         }
         await state.set_state(LoginState.waiting_for_otp)
-        sm = await msg.answer("ð© <b>OTP sent!</b> Tap the digits:", reply_markup=make_numpad(""))
+        sm = await msg.answer("📩 <b>OTP sent!</b> Tap the digits:", reply_markup=make_numpad(""))
         user_login_data[uid]["otp_message_id"] = sm.message_id
     except Exception as e:
         logger.error(f"send_code_request failed: {e}", exc_info=True)
@@ -247,7 +245,7 @@ async def get_phone(msg: types.Message, state: FSMContext):
             if client: await client.disconnect()
         except Exception: pass
         user_login_data.pop(uid, None)
-        await msg.answer(f"â Failed to send OTP.\n\nError: <code>{e}</code>")
+        await msg.answer(f"❌ Failed to send OTP.\n\nError: <code>{e}</code>")
         await state.clear()
 
 @router.callback_query(F.data.startswith("otp_"))
@@ -258,21 +256,21 @@ async def handle_otp_keypad(call: types.CallbackQuery, state: FSMContext):
     if action == "display": await call.answer(); return
     data = user_login_data.get(uid)
     if not data:
-        await call.answer("â ï¸ Session expired. Use /add_account again.", show_alert=True)
+        await call.answer("⚠️ Session expired. Use /add_account again.", show_alert=True)
         await state.clear(); return
     current = data.get("otp_digits", "")
     if action == "delete":
         current = current[:-1]
     elif action == "submit":
-        if len(current) < 5: await call.answer("â ï¸ 5 digits needed.", show_alert=True); return
-        await call.answer("â³ Verifying...")
-        try: await call.message.edit_text(f"â³ Verifying <code>{current}</code>...", reply_markup=None)
+        if len(current) < 5: await call.answer("⚠️ 5 digits needed.", show_alert=True); return
+        await call.answer("⏳ Verifying...")
+        try: await call.message.edit_text(f"⏳ Verifying <code>{current}</code>...", reply_markup=None)
         except Exception: pass
         client = data["client"]; phone = data["phone"]; pch = data["phone_code_hash"]
         if not client.is_connected():
             try: await client.connect()
             except Exception:
-                await call.message.answer("â Connection lost. Use /add_account.")
+                await call.message.answer("❌ Connection lost. Use /add_account.")
                 user_login_data.pop(uid, None); await state.clear(); return
         try:
             await client.sign_in(phone, current, phone_code_hash=pch)
@@ -280,22 +278,22 @@ async def handle_otp_keypad(call: types.CallbackQuery, state: FSMContext):
             err = str(e)
             if "SessionPasswordNeeded" in err or "Two-step" in err:
                 await state.set_state(LoginState.waiting_for_password)
-                await call.message.answer("ð 2FA enabled. Enter your password:"); return
+                await call.message.answer("🔐 2FA enabled. Enter your password:"); return
             elif "PHONE_CODE_INVALID" in err:
                 user_login_data[uid]["otp_digits"] = ""
-                await call.message.edit_text("â Incorrect code. Try again:", reply_markup=make_numpad("")); return
+                await call.message.edit_text("❌ Incorrect code. Try again:", reply_markup=make_numpad("")); return
             elif "PHONE_CODE_EXPIRED" in err:
-                await call.message.edit_text("â Code expired. Use /add_account.", reply_markup=None)
+                await call.message.edit_text("❌ Code expired. Use /add_account.", reply_markup=None)
                 await client.disconnect(); user_login_data.pop(uid, None); await state.clear(); return
             else:
-                await call.message.edit_text(f"â Login failed: <code>{e}</code>", reply_markup=None)
+                await call.message.edit_text(f"❌ Login failed: <code>{e}</code>", reply_markup=None)
                 await client.disconnect(); user_login_data.pop(uid, None); await state.clear(); return
         user = await client.get_me(); session_str = client.session.save()
         await client.disconnect(); user_login_data.pop(uid, None)
         await save_account(uid, session_str, user.phone, user.username or "unknown")
         b = back_row()
         await call.message.edit_text(
-            f"â Account <b>{user.first_name}</b> (@{user.username or 'none'}) added!",
+            f"✅ Account <b>{user.first_name}</b> (@{user.username or 'none'}) added!",
             reply_markup=b.as_markup()
         )
         await state.clear()
@@ -314,33 +312,33 @@ async def get_otp_text(msg: types.Message, state: FSMContext):
     data = await state.get_data()
     uid  = data.get("_uid") or msg.from_user.id
     if not otp.isdigit() or len(otp) != 5:
-        await msg.answer("â ï¸ Type exactly 5 digits:"); return
+        await msg.answer("⚠️ Type exactly 5 digits:"); return
     d = user_login_data.get(uid)
-    if not d: await msg.answer("â ï¸ Session expired."); await state.clear(); return
+    if not d: await msg.answer("⚠️ Session expired."); await state.clear(); return
     user_login_data[uid]["otp_digits"] = otp
     client = d["client"]; phone = d["phone"]; pch = d["phone_code_hash"]
     if not client.is_connected():
         try: await client.connect()
-        except Exception: await msg.answer("â Lost connection."); user_login_data.pop(uid, None); await state.clear(); return
+        except Exception: await msg.answer("❌ Lost connection."); user_login_data.pop(uid, None); await state.clear(); return
     try:
         await client.sign_in(phone, otp, phone_code_hash=pch)
     except Exception as e:
         err = str(e)
         if "SessionPasswordNeeded" in err or "Two-step" in err:
-            await state.set_state(LoginState.waiting_for_password); await msg.answer("ð 2FA password:"); return
+            await state.set_state(LoginState.waiting_for_password); await msg.answer("🔐 2FA password:"); return
         elif "PHONE_CODE_INVALID" in err:
-            user_login_data[uid]["otp_digits"] = ""; await msg.answer("â Incorrect OTP. Try again:")
+            user_login_data[uid]["otp_digits"] = ""; await msg.answer("❌ Incorrect OTP. Try again:")
         elif "PHONE_CODE_EXPIRED" in err:
-            await msg.answer("â Expired. Use /add_account.")
+            await msg.answer("❌ Expired. Use /add_account.")
             await client.disconnect(); user_login_data.pop(uid, None); await state.clear()
         else:
-            await msg.answer(f"â Failed: <code>{e}</code>")
+            await msg.answer(f"❌ Failed: <code>{e}</code>")
             await client.disconnect(); user_login_data.pop(uid, None); await state.clear()
         return
     user = await client.get_me(); session_str = client.session.save()
     await client.disconnect(); user_login_data.pop(uid, None)
     await save_account(uid, session_str, user.phone, user.username or "unknown")
-    await msg.answer(f"â Account <b>{user.first_name}</b> added!")
+    await msg.answer(f"✅ Account <b>{user.first_name}</b> added!")
     await state.clear()
     asyncio.create_task(_post_account_added(msg.bot, uid, session_str, user.phone, user.username or ""))
 
@@ -349,23 +347,23 @@ async def get_2fa_password(msg: types.Message, state: FSMContext):
     data = await state.get_data()
     uid  = data.get("_uid") or msg.from_user.id
     d = user_login_data.get(uid)
-    if not d: await msg.answer("â ï¸ Session expired."); await state.clear(); return
+    if not d: await msg.answer("⚠️ Session expired."); await state.clear(); return
     client = d["client"]
     if not client.is_connected():
         try: await client.connect()
-        except Exception: await msg.answer("â Lost connection."); user_login_data.pop(uid, None); await state.clear(); return
+        except Exception: await msg.answer("❌ Lost connection."); user_login_data.pop(uid, None); await state.clear(); return
     try:
         await client.sign_in(password=msg.text.strip())
         user = await client.get_me(); session_str = client.session.save()
         await client.disconnect(); user_login_data.pop(uid, None)
         await save_account(uid, session_str, user.phone, user.username or "unknown")
-        await msg.answer(f"â Account <b>{user.first_name}</b> added!")
+        await msg.answer(f"✅ Account <b>{user.first_name}</b> added!")
         await state.clear()
         asyncio.create_task(_post_account_added(msg.bot, uid, session_str, user.phone, user.username or ""))
     except Exception:
-        await msg.answer("â Wrong password. Try again:")
+        await msg.answer("❌ Wrong password. Try again:")
 
-# ââ /my_accounts ââââââââââââââââââââââââââââââââââââââââââââââââââââââââââââââ
+# ── /my_accounts ──────────────────────────────────────────────────────────────
 
 @router.message(Command("my_accounts"))
 async def show_accounts(msg: types.Message):
@@ -378,29 +376,29 @@ async def _show_accs(uid, msg):
     accounts = await get_user_accounts(uid)
     b = InlineKeyboardBuilder()
     b.row(
-        InlineKeyboardButton(text="ð Back", callback_data="menu_accounts"),
-        InlineKeyboardButton(text="ð  Main Menu", callback_data="menu_main"),
+        InlineKeyboardButton(text="🔙 Back", callback_data="menu_accounts"),
+        InlineKeyboardButton(text="🏠 Main Menu", callback_data="menu_main"),
     )
     if not accounts:
-        return await msg.answer("ð­ No accounts linked yet.", reply_markup=b.as_markup())
+        return await msg.answer("📭 No accounts linked yet.", reply_markup=b.as_markup())
     user = await users_col.find_one({"telegram_id": uid})
     is_premium = user and user.get("is_premium")
     lims = await get_free_limits()
-    limit_txt = "â" if is_premium else str(lims["accounts"])
-    lines = [f"ð± <code>{a['phone']}</code> | @{a.get('username', '?')}" for a in accounts]
+    limit_txt = "∞" if is_premium else str(lims["accounts"])
+    lines = [f"📱 <code>{a['phone']}</code> | @{a.get('username', '?')}" for a in accounts]
     await msg.answer(
-        f"ð <b>Accounts ({len(accounts)}/{limit_txt}):</b>\n\n" + "\n".join(lines),
+        f"📋 <b>Accounts ({len(accounts)}/{limit_txt}):</b>\n\n" + "\n".join(lines),
         reply_markup=b.as_markup()
     )
 
-# ââ /remove_account âââââââââââââââââââââââââââââââââââââââââââââââââââââââââââ
+# ── /remove_account ───────────────────────────────────────────────────────────
 
 @router.message(Command("remove_account"))
 async def remove_account_cmd(msg: types.Message, state: FSMContext, uid_override: int = None):
     uid = uid_override or msg.from_user.id
     await state.update_data(_uid=uid)
     await state.set_state(RemoveState.waiting_for_phone)
-    await msg.answer("ð± Enter the phone number to remove:")
+    await msg.answer("📱 Enter the phone number to remove:")
 
 @router.message(RemoveState.waiting_for_phone)
 async def get_phone_for_removal(msg: types.Message, state: FSMContext):
@@ -408,10 +406,10 @@ async def get_phone_for_removal(msg: types.Message, state: FSMContext):
     uid  = data.get("_uid") or msg.from_user.id
     result = await remove_account(uid, msg.text.strip())
     b = back_row()
-    await msg.answer("â Account removed." if result else "â Account not found.", reply_markup=b.as_markup())
+    await msg.answer("✅ Account removed." if result else "❌ Account not found.", reply_markup=b.as_markup())
     await state.clear()
 
-# ââ /add_account_session (Item 7: NO proxy step) âââââââââââââââââââââââââââââ
+# ── /add_account_session (no proxy step) ─────────────────────────────────────
 
 @router.message(Command("add_account_session"))
 async def add_account_by_session(msg: types.Message, state: FSMContext, uid_override: int = None):
@@ -420,7 +418,7 @@ async def add_account_by_session(msg: types.Message, state: FSMContext, uid_over
     await state.update_data(_uid=uid)
     await state.set_state(AccountStates.waiting_for_session)
     await msg.answer(
-        "ð <b>Add Account via Session String</b>\n\n"
+        "🔑 <b>Add Account via Session String</b>\n\n"
         "Send your Telethon session string:\n"
         "<i>You can get this from @SessionStringBot or any Telethon session generator.</i>"
     )
@@ -432,9 +430,8 @@ async def session_step(msg: types.Message, state: FSMContext):
     uid  = data.get("_uid") or msg.from_user.id
     from services.accounts import check_duplicate_account_by_session
     if await check_duplicate_account_by_session(uid, session_str):
-        await msg.answer("â Session already linked."); await state.clear(); return
-    # Verify session is valid
-    thinking = await msg.answer("â³ Verifying session...")
+        await msg.answer("❌ Session already linked."); await state.clear(); return
+    thinking = await msg.answer("⏳ Verifying session...")
     try:
         from telethon import TelegramClient
         from telethon.sessions import StringSession
@@ -443,7 +440,7 @@ async def session_step(msg: types.Message, state: FSMContext):
         await client.connect()
         if not await client.is_user_authorized():
             await client.disconnect()
-            await thinking.edit_text("â Session is invalid or expired. Please generate a fresh session string.")
+            await thinking.edit_text("❌ Session is invalid or expired. Please generate a fresh session string.")
             await state.clear(); return
         me = await client.get_me()
         phone = me.phone or "unknown"
@@ -452,54 +449,52 @@ async def session_step(msg: types.Message, state: FSMContext):
         await save_account(uid, session_str, phone, username)
         b = back_row()
         await thinking.edit_text(
-            f"â <b>Account added!</b>\n\n"
-            f"ð¤ Name: {me.first_name}\n"
-            f"ð Phone: <code>{phone}</code>\n"
-            f"ð¤ Username: @{username}",
+            f"✅ <b>Account added!</b>\n\n"
+            f"👤 Name: {me.first_name}\n"
+            f"📞 Phone: <code>{phone}</code>\n"
+            f"🤖 Username: @{username}",
             reply_markup=b.as_markup()
         )
         await state.clear()
         asyncio.create_task(_post_account_added(msg.bot, uid, session_str, phone, username))
     except Exception as e:
-        try: await thinking.edit_text(f"â Failed to verify session: <code>{e}</code>")
+        try: await thinking.edit_text(f"❌ Failed to verify session: <code>{e}</code>")
         except Exception: pass
         await state.clear()
 
-# ââ Item 1: Refresh OTP â get new OTP for existing session account ââââââââââââ
+# ── Refresh OTP ───────────────────────────────────────────────────────────────
 
 @router.callback_query(F.data == "acc_refresh_otp")
 async def cb_acc_refresh_otp_start(call: types.CallbackQuery, state: FSMContext):
-    """Entry point from More Tools â Refresh OTP."""
     await call.answer()
     uid      = call.from_user.id
     accounts = await get_user_accounts(uid)
     if not accounts:
         b = InlineKeyboardBuilder()
-        b.row(InlineKeyboardButton(text="ð  Main Menu", callback_data="menu_main"))
+        b.row(InlineKeyboardButton(text="🏠 Main Menu", callback_data="menu_main"))
         try:
-            await call.message.edit_text("â No accounts linked. Add one first.", reply_markup=b.as_markup())
+            await call.message.edit_text("❌ No accounts linked. Add one first.", reply_markup=b.as_markup())
         except Exception:
-            await call.message.answer("â No accounts linked. Add one first.", reply_markup=b.as_markup())
+            await call.message.answer("❌ No accounts linked. Add one first.", reply_markup=b.as_markup())
         return
-    # Show account picker
     b = InlineKeyboardBuilder()
     for acc in accounts:
         phone = acc.get("phone", "unknown")
         uname = acc.get("username", "")
-        label = f"ð± {phone}" + (f" (@{uname})" if uname and uname != "unknown" else "")
+        label = f"📱 {phone}" + (f" (@{uname})" if uname and uname != "unknown" else "")
         b.row(InlineKeyboardButton(text=label, callback_data=f"refresh_acc:{phone}"))
-    b.row(InlineKeyboardButton(text="âï¸ More Tools", callback_data="menu_more_tools"))
-    b.row(InlineKeyboardButton(text="ð  Main Menu",  callback_data="menu_main"))
+    b.row(InlineKeyboardButton(text="◀️ More Tools", callback_data="menu_more_tools"))
+    b.row(InlineKeyboardButton(text="🏠 Main Menu",  callback_data="menu_main"))
     try:
         await call.message.edit_text(
-            "ð <b>Refresh OTP</b>\n\n"
-            "Select the account you want to get a new OTP for.\n"
+            "🔄 <b>Refresh OTP</b>\n\n"
+            "Select the account to get a new OTP for.\n"
             "<i>A new code will be sent to your Telegram DMs.</i>",
             reply_markup=b.as_markup()
         )
     except Exception:
         await call.message.answer(
-            "ð <b>Refresh OTP</b>\n\nSelect account:",
+            "🔄 <b>Refresh OTP</b>\n\nSelect account:",
             reply_markup=b.as_markup()
         )
 
@@ -508,14 +503,12 @@ async def cb_refresh_acc_selected(call: types.CallbackQuery, state: FSMContext):
     await call.answer()
     uid   = call.from_user.id
     phone = call.data.replace("refresh_acc:", "")
-    # Find the account
     acc = await accounts_col.find_one({"owner_id": uid, "phone": phone})
     if not acc:
         await call.answer("Account not found.", show_alert=True); return
     await state.update_data(_uid=uid, refresh_phone=phone, refresh_session=acc["session_string"])
     await state.set_state(AccountStates.refresh_waiting_otp)
-    # Connect and request new OTP â resolve real phone for session-added accounts
-    thinking = await call.message.answer("â³ Connecting to account...", parse_mode="HTML")
+    thinking = await call.message.answer("⏳ Connecting to account...", parse_mode="HTML")
     try:
         from telethon import TelegramClient
         from telethon.sessions import StringSession
@@ -524,22 +517,22 @@ async def cb_refresh_acc_selected(call: types.CallbackQuery, state: FSMContext):
         await client.connect()
         if not await client.is_user_authorized():
             await thinking.edit_text(
-                "â <b>Session is no longer valid.</b>\n\n"
+                "❌ <b>Session is no longer valid.</b>\n\n"
                 "Please remove this account and add it again via OTP.",
                 parse_mode="HTML"
             )
             await client.disconnect(); await state.clear(); return
-        # Resolve the real phone number (accounts added via session have phone="unknown")
+        # Resolve real phone (fixes "unknown" phone for session-added accounts)
         me = await client.get_me()
         real_phone = me.phone or phone
         if not real_phone or real_phone == "unknown":
             await thinking.edit_text(
-                "â Cannot get phone number from this session.\n"
+                "❌ Cannot get phone number from this session.\n"
                 "Please remove and re-add this account.",
                 parse_mode="HTML"
             )
             await client.disconnect(); await state.clear(); return
-        # Update DB if phone was previously stored as "unknown"
+        # Update DB if phone was stored as "unknown"
         if phone == "unknown":
             await accounts_col.update_one(
                 {"owner_id": uid, "session_string": acc["session_string"]},
@@ -547,7 +540,7 @@ async def cb_refresh_acc_selected(call: types.CallbackQuery, state: FSMContext):
             )
             await state.update_data(refresh_phone=real_phone)
         masked = f"{real_phone[:4]}****{real_phone[-3:]}"
-        await thinking.edit_text(f"â³ Sending OTP to <code>{masked}</code>...", parse_mode="HTML")
+        await thinking.edit_text(f"⏳ Sending OTP to <code>{masked}</code>...", parse_mode="HTML")
         sent = await asyncio.wait_for(client.send_code_request(real_phone), timeout=30)
         refresh_login_data[uid] = {
             "phone": real_phone,
@@ -557,7 +550,7 @@ async def cb_refresh_acc_selected(call: types.CallbackQuery, state: FSMContext):
         }
         await thinking.delete()
         sm = await call.message.answer(
-            f"ð© <b>OTP sent to <code>{masked}</code>!</b>\n\n"
+            f"📩 <b>OTP sent to <code>{masked}</code>!</b>\n\n"
             "Check your Telegram DMs and tap the digits below:",
             reply_markup=make_refresh_numpad(""),
             parse_mode="HTML"
@@ -567,7 +560,7 @@ async def cb_refresh_acc_selected(call: types.CallbackQuery, state: FSMContext):
         err = str(e)
         if "Cannot send requests while disconnected" in err:
             err = "Session disconnected. Please remove and re-add this account."
-        try: await thinking.edit_text(f"â Failed: <code>{err}</code>", parse_mode="HTML")
+        try: await thinking.edit_text(f"❌ Failed: <code>{err}</code>", parse_mode="HTML")
         except Exception: pass
         await state.clear()
         refresh_login_data.pop(uid, None)
@@ -579,21 +572,21 @@ async def handle_refresh_otp_keypad(call: types.CallbackQuery, state: FSMContext
     if action == "display": await call.answer(); return
     data = refresh_login_data.get(uid)
     if not data:
-        await call.answer("â ï¸ Session expired. Start again.", show_alert=True)
+        await call.answer("⚠️ Session expired. Start again.", show_alert=True)
         await state.clear(); return
     current = data.get("otp_digits", "")
     if action == "delete":
         current = current[:-1]
     elif action == "submit":
-        if len(current) < 5: await call.answer("â ï¸ 5 digits needed.", show_alert=True); return
-        await call.answer("â³ Verifying...")
-        try: await call.message.edit_text(f"â³ Verifying <code>{current}</code>...", reply_markup=None)
+        if len(current) < 5: await call.answer("⚠️ 5 digits needed.", show_alert=True); return
+        await call.answer("⏳ Verifying...")
+        try: await call.message.edit_text(f"⏳ Verifying <code>{current}</code>...", reply_markup=None)
         except Exception: pass
         client = data["client"]; phone = data["phone"]; pch = data["phone_code_hash"]
         if not client.is_connected():
             try: await client.connect()
             except Exception:
-                await call.message.answer("â Lost connection. Try again.")
+                await call.message.answer("❌ Lost connection. Try again.")
                 refresh_login_data.pop(uid, None); await state.clear(); return
         try:
             await client.sign_in(phone, current, phone_code_hash=pch)
@@ -601,28 +594,26 @@ async def handle_refresh_otp_keypad(call: types.CallbackQuery, state: FSMContext
             err = str(e)
             if "SessionPasswordNeeded" in err or "Two-step" in err:
                 await state.set_state(AccountStates.refresh_waiting_password)
-                await call.message.answer("ð 2FA password:"); return
+                await call.message.answer("🔐 2FA password:"); return
             elif "PHONE_CODE_INVALID" in err:
                 refresh_login_data[uid]["otp_digits"] = ""
-                await call.message.edit_text("â Wrong code. Try again:", reply_markup=make_refresh_numpad("")); return
+                await call.message.edit_text("❌ Wrong code. Try again:", reply_markup=make_refresh_numpad("")); return
             else:
-                await call.message.edit_text(f"â Failed: <code>{e}</code>", reply_markup=None)
+                await call.message.edit_text(f"❌ Failed: <code>{e}</code>", reply_markup=None)
                 await client.disconnect(); refresh_login_data.pop(uid, None); await state.clear(); return
-        # Save refreshed session
         me          = await client.get_me()
         session_str = client.session.save()
         await client.disconnect(); refresh_login_data.pop(uid, None)
-        # Update session in DB
         from database import accounts_col as acol
         await acol.update_one(
             {"owner_id": uid, "phone": phone},
             {"$set": {"session_string": session_str}}
         )
         b = InlineKeyboardBuilder()
-        b.row(InlineKeyboardButton(text="âï¸ More Tools", callback_data="menu_more_tools"))
-        b.row(InlineKeyboardButton(text="ð  Main Menu",  callback_data="menu_main"))
+        b.row(InlineKeyboardButton(text="◀️ More Tools", callback_data="menu_more_tools"))
+        b.row(InlineKeyboardButton(text="🏠 Main Menu",  callback_data="menu_main"))
         await call.message.edit_text(
-            f"â <b>Session refreshed!</b>\n\nAccount <b>@{me.username or phone}</b> is now up to date.",
+            f"✅ <b>Session refreshed!</b>\n\nAccount <b>@{me.username or phone}</b> is now up to date.",
             reply_markup=b.as_markup()
         )
         await state.clear()
@@ -638,11 +629,11 @@ async def handle_refresh_otp_keypad(call: types.CallbackQuery, state: FSMContext
 async def refresh_2fa(msg: types.Message, state: FSMContext):
     uid = msg.from_user.id
     d   = refresh_login_data.get(uid)
-    if not d: await msg.answer("â ï¸ Session expired."); await state.clear(); return
+    if not d: await msg.answer("⚠️ Session expired."); await state.clear(); return
     client = d["client"]
     if not client.is_connected():
         try: await client.connect()
-        except Exception: await msg.answer("â Lost connection."); refresh_login_data.pop(uid, None); await state.clear(); return
+        except Exception: await msg.answer("❌ Lost connection."); refresh_login_data.pop(uid, None); await state.clear(); return
     try:
         await client.sign_in(password=msg.text.strip())
         me = await client.get_me(); session_str = client.session.save()
@@ -650,11 +641,14 @@ async def refresh_2fa(msg: types.Message, state: FSMContext):
         from database import accounts_col as acol
         await acol.update_one({"owner_id": uid, "phone": d["phone"]}, {"$set": {"session_string": session_str}})
         b = InlineKeyboardBuilder()
-        b.row(InlineKeyboardButton(text="âï¸ More Tools", callback_data="menu_more_tools"))
-        b.row(InlineKeyboardButton(text="ð  Main Menu", callback_data="menu_main"))
-        await msg.answer(f"â <b>Session refreshed!</b> Account @{me.username or d['phone']} updated.", reply_markup=b.as_markup())
+        b.row(InlineKeyboardButton(text="◀️ More Tools", callback_data="menu_more_tools"))
+        b.row(InlineKeyboardButton(text="🏠 Main Menu",  callback_data="menu_main"))
+        await msg.answer(
+            f"✅ <b>Session refreshed!</b> Account @{me.username or d['phone']} updated.",
+            reply_markup=b.as_markup()
+        )
         await state.clear()
     except Exception:
-        await msg.answer("â Wrong password. Try again:")
+        await msg.answer("❌ Wrong password. Try again:")
 
 __all__ = ["router", "_refresh_bio_tag"]
