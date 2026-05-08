@@ -28,7 +28,7 @@ async def search_public_groups(session_str: str, keyword: str) -> list:
                     "username": username,
                     "members": getattr(chat, "participants_count", 0),
                 })
-        logger.info(f"search_public_groups: '{keyword}' → {len(results)} results")
+        logger.info(f"search_public_groups: '{keyword}' â {len(results)} results")
     except Exception as e:
         logger.error(f"search_public_groups error: {e}")
         raise
