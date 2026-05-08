@@ -102,71 +102,55 @@ async def send_styled(
         logger.error("BOT_TOKEN not set â cannot send styled message")
         return None
 
-    # Bot API does NOT support <emoji> tags — always strip them.
-    # Premium emoji only work via Telethon (userbot) sends in dispatcher.py.
-    from utils.premium_emoji import strip_premium_emojis
-    text = strip_premium_emojis(text)
-
+    # Try sending with premium emoji tags first.
+    # If bot owner has Telegram Premium → emoji render as animated.
+    # If not → Telegram returns 400, we auto-strip tags and retry with plain emoji.
     keyboard = build_styled_keyboard(rows)
     reply_markup = {"inline_keyboard": keyboard}
-
     base = f"https://api.telegram.org/bot{token}"
 
-    try:
+    async def _do_send(txt: str):
+        """Inner send — returns (response_dict, used_text)."""
         async with httpx.AsyncClient(timeout=30) as client:
             if photo_file_id:
                 payload = {
-                    "chat_id": chat_id,
-                    "photo": photo_file_id,
-                    "caption": text,
-                    "parse_mode": parse_mode,
+                    "chat_id": chat_id, "photo": photo_file_id,
+                    "caption": txt, "parse_mode": parse_mode,
                     "reply_markup": reply_markup,
                 }
                 resp = await client.post(f"{base}/sendPhoto", json=payload)
             elif video_file_id:
                 payload = {
-                    "chat_id": chat_id,
-                    "video": video_file_id,
-                    "caption": text,
-                    "parse_mode": parse_mode,
+                    "chat_id": chat_id, "video": video_file_id,
+                    "caption": txt, "parse_mode": parse_mode,
                     "reply_markup": reply_markup,
                 }
                 resp = await client.post(f"{base}/sendVideo", json=payload)
             else:
                 payload = {
-                    "chat_id": chat_id,
-                    "text": text,
+                    "chat_id": chat_id, "text": txt,
                     "parse_mode": parse_mode,
                     "reply_markup": reply_markup,
                     "disable_web_page_preview": disable_web_page_preview,
                 }
                 resp = await client.post(f"{base}/sendMessage", json=payload)
+            return resp.json()
 
-            data = resp.json()
-            if not data.get("ok"):
-                err_desc = data.get("description", "")
-                # If emoji tags are not supported (bot not premium), strip and retry
-                if "Unsupported start tag" in err_desc and "emoji" in err_desc:
-                    from utils.premium_emoji import strip_premium_emojis
-                    stripped = strip_premium_emojis(text)
-                    if stripped != text:
-                        logger.info("send_styled: retrying without premium emoji tags")
-                        if photo_file_id:
-                            payload["caption"] = stripped
-                            resp2 = await client.post(f"{base}/sendPhoto", json=payload)
-                        elif video_file_id:
-                            payload["caption"] = stripped
-                            resp2 = await client.post(f"{base}/sendVideo", json=payload)
-                        else:
-                            payload["text"] = stripped
-                            resp2 = await client.post(f"{base}/sendMessage", json=payload)
-                        data2 = resp2.json()
-                        if data2.get("ok"):
-                            return data2
-                        logger.warning(f"send_styled retry also failed: {data2}")
-                else:
-                    logger.warning(f"send_styled API error: {data}")
-            return data
+    try:
+        data = await _do_send(text)
+        if not data.get("ok"):
+            err_desc = data.get("description", "")
+            # Auto-fallback: if premium emoji not supported, strip and retry
+            if "Unsupported start tag" in err_desc and "emoji" in err_desc:
+                from utils.premium_emoji import strip_premium_emojis
+                stripped = strip_premium_emojis(text)
+                logger.info("send_styled: premium emoji not supported, retrying with plain emoji")
+                data = await _do_send(stripped)
+                if not data.get("ok"):
+                    logger.warning(f"send_styled retry failed: {data}")
+            else:
+                logger.warning(f"send_styled API error: {data}")
+        return data
     except Exception as e:
         logger.error(f"send_styled error: {e}")
         return None
@@ -185,41 +169,36 @@ async def edit_styled(
     if not token:
         return None
 
-    # Bot API does NOT support <emoji> tags — strip them always
-    from utils.premium_emoji import strip_premium_emojis
-    text = strip_premium_emojis(text)
-
+    # Try with premium emoji first; fallback to plain if not supported.
     keyboard = build_styled_keyboard(rows)
-    try:
+    base_url = f"https://api.telegram.org/bot{token}/editMessageText"
+
+    async def _do_edit(txt: str):
         async with httpx.AsyncClient(timeout=30) as client:
             payload = {
                 "chat_id":      chat_id,
                 "message_id":   message_id,
-                "text":         text,
+                "text":         txt,
                 "parse_mode":   parse_mode,
                 "reply_markup": {"inline_keyboard": keyboard},
             }
-            resp = await client.post(
-                f"https://api.telegram.org/bot{token}/editMessageText",
-                json=payload
-            )
-            data = resp.json()
-            if not data.get("ok"):
-                err_desc = data.get("description", "")
-                if "Unsupported start tag" in err_desc and "emoji" in err_desc:
-                    from utils.premium_emoji import strip_premium_emojis
-                    stripped = strip_premium_emojis(text)
-                    if stripped != text:
-                        logger.info("edit_styled: retrying without premium emoji tags")
-                        payload["text"] = stripped
-                        resp2 = await client.post(
-                            f"https://api.telegram.org/bot{token}/editMessageText",
-                            json=payload
-                        )
-                        return resp2.json()
-                else:
-                    logger.warning(f"edit_styled API error: {data}")
-            return data
+            resp = await client.post(base_url, json=payload)
+            return resp.json()
+
+    try:
+        data = await _do_edit(text)
+        if not data.get("ok"):
+            err_desc = data.get("description", "")
+            if "Unsupported start tag" in err_desc and "emoji" in err_desc:
+                from utils.premium_emoji import strip_premium_emojis
+                stripped = strip_premium_emojis(text)
+                logger.info("edit_styled: premium emoji not supported, retrying with plain emoji")
+                data = await _do_edit(stripped)
+                if not data.get("ok"):
+                    logger.warning(f"edit_styled retry failed: {data}")
+            else:
+                logger.warning(f"edit_styled API error: {data}")
+        return data
     except Exception as e:
         logger.error(f"edit_styled error: {e}")
         return None
