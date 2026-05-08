@@ -1,26 +1,20 @@
 """
 Premium Emoji Safety Utility
 =============================
-Telegram bots/accounts only render <emoji id="...">fallback</emoji> tags
-when they have an active Telegram Premium subscription.
+Telegram bots render <emoji id="...">fallback</emoji> tags ONLY when
+the bot account has an active Telegram Premium subscription.
 
-If premium is not active, those tags cause a 400 Bad Request from the API.
+Without premium, sending these tags causes:
+  400 Bad Request: can't parse entities: Unsupported start tag "emoji"
 
-This module:
-1. Checks BOT_IS_PREMIUM env var (or DB flag) to know if premium is active.
-2. If premium:  passes HTML through unchanged.
-3. If not premium: strips <emoji id="...">...</emoji> tags, keeping only the
-   inner fallback Unicode emoji so the message still renders correctly.
+This module strips those tags when the bot is not premium, keeping the
+inner fallback Unicode emoji so messages still render correctly.
 
-Setup — add this to your Railway/Render environment:
-    BOT_IS_PREMIUM=true
-
-Usage:
-    from utils.premium_emoji import safe_text
-
-    text = await safe_text("Hello <emoji id=\"5368...\">fire</emoji> world")
-    # -> "Hello fire world"  (if not premium)
-    # -> "Hello <emoji id=\"5368...\">fire</emoji> world"  (if premium)
+──────────────────────────────────────────────────────────────────────
+SETUP: Add to your Railway / Render environment variables:
+    BOT_IS_PREMIUM=true      ← if your bot account HAS premium
+    BOT_IS_PREMIUM=false     ← if it does NOT (tags will be stripped)
+──────────────────────────────────────────────────────────────────────
 """
 
 import os
@@ -30,16 +24,28 @@ import logging
 
 logger = logging.getLogger("utils.premium_emoji")
 
-# Cache so we don't hit DB on every message
+# Cache DB result so we don't query on every message
 _premium_cache: bool | None = None
 _cache_time: float = 0.0
 _CACHE_TTL = 300  # seconds
 
-# Matches both Telegram custom emoji tag formats:
-#   <emoji id="12345">fallback</emoji>
-#   <tg-emoji emoji-id="12345">fallback</tg-emoji>
+# ── Regex ──────────────────────────────────────────────────────────────────────
+# Matches ALL known Telegram custom-emoji tag formats:
+#
+#   With quotes (double or single):
+#     <emoji id="12345678">🔥</emoji>
+#     <emoji id='12345678'>🔥</emoji>
+#     <tg-emoji emoji-id="12345678">🔥</tg-emoji>
+#
+#   WITHOUT quotes (this is what Telegram actually stores in many cases):
+#     <emoji id=12345678>🔥</emoji>          ← quotes are OPTIONAL
+#     <tg-emoji emoji-id=12345678>🔥</tg-emoji>
+#
+# The original regex required quotes — that's why strip silently failed.
+# Quotes are now optional: ["\']? ... ["\']?
 _EMOJI_TAG_RE = re.compile(
-    r'<(?:emoji\s+id=["\'][\d]+["\']|tg-emoji\s+emoji-id=["\'][\d]+["\'])>'
+    r'<(?:emoji\s+id=["\']?[\d]+["\']?'
+    r'|tg-emoji\s+emoji-id=["\']?[\d]+["\']?)>'
     r'(.*?)'
     r'</(?:emoji|tg-emoji)>',
     re.DOTALL | re.IGNORECASE
@@ -50,22 +56,21 @@ async def is_bot_premium() -> bool:
     """
     Returns True if the bot account has Telegram Premium.
 
-    Priority order:
-      1. BOT_IS_PREMIUM=true/1  env var  -> always True  (fastest path)
-      2. BOT_IS_PREMIUM=false/0 env var  -> always False
-      3. DB setting "bot_is_premium"     -> dynamic toggle from admin panel
-      4. Default: False (safe fallback)
+    Check order:
+      1. BOT_IS_PREMIUM=true/1/yes  env var → True  (fastest, no I/O)
+      2. BOT_IS_PREMIUM=false/0/no  env var → False
+      3. DB setting "bot_is_premium"         → dynamic toggle from admin panel
+      4. Default: False (safe — strips emoji tags rather than crashing)
     """
     global _premium_cache, _cache_time
 
-    # --- Env var check (checked every call, no caching needed — it's just os.getenv) ---
     env_val = os.getenv("BOT_IS_PREMIUM", "").strip().lower()
     if env_val in ("1", "true", "yes"):
         return True
     if env_val in ("0", "false", "no"):
         return False
 
-    # --- DB check with TTL cache ---
+    # DB fallback with TTL cache
     now = time.monotonic()
     if _premium_cache is not None and (now - _cache_time) < _CACHE_TTL:
         return _premium_cache
@@ -85,17 +90,20 @@ async def is_bot_premium() -> bool:
 
 def strip_premium_emojis(text: str) -> str:
     """
-    Synchronously strip <emoji>/<tg-emoji> tags, keeping the inner fallback char.
+    Synchronously strip all <emoji>/<tg-emoji> tags, keeping inner fallback char.
+    Handles both quoted and unquoted emoji IDs.
     Safe to call anywhere without await.
     """
+    if not text:
+        return text
     return _EMOJI_TAG_RE.sub(r'\1', text)
 
 
 async def safe_text(text: str) -> str:
     """
-    Return text safe to send regardless of premium status.
-    If bot is premium  -> return unchanged (tags render as animated emoji).
-    If not premium     -> strip custom emoji tags, keep Unicode fallback chars.
+    Return text safe to send via Bot API regardless of premium status.
+      Premium=True  → return unchanged  (tags render as animated emoji)
+      Premium=False → strip tags, keep Unicode fallback chars
     """
     if not text:
         return text
@@ -105,7 +113,7 @@ async def safe_text(text: str) -> str:
 
 
 def invalidate_premium_cache():
-    """Call this after admin toggles the bot_is_premium setting."""
+    """Call this after admin toggles the bot_is_premium DB setting."""
     global _premium_cache, _cache_time
     _premium_cache = None
     _cache_time = 0.0
