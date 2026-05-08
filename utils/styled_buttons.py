@@ -10,11 +10,10 @@ Also supports:
   "icon_custom_emoji_id" -> Premium emoji icon on button
 
 These are sent via raw Bot API JSON (httpx), NOT via aiogram's type system
-since aiogram strips unknown fields. Works for bot-sent messages only
-(not Telethon user-account messages which use MTProto).
+since aiogram strips unknown fields.
 
 Usage:
-    from utils.styled_buttons import send_styled, StyledButton, SB_ROW
+    from utils.styled_buttons import send_styled, SB_ROW
 
     await send_styled(
         bot_token=token,
@@ -31,8 +30,7 @@ Usage:
 import httpx
 import logging
 import os
-from typing import Optional
-from utils.premium_emoji import safe_text as _safe_text
+from utils.premium_emoji import safe_text as _safe_text, strip_premium_emojis
 
 logger = logging.getLogger("utils.styled_buttons")
 
@@ -40,7 +38,7 @@ _STYLE_MAP = {
     "blue":    "primary",
     "green":   "success",
     "red":     "danger",
-    "orange":  "primary",   # no orange in Telegram â fallback to blue
+    "orange":  "primary",
     "primary": "primary",
     "success": "success",
     "danger":  "danger",
@@ -60,14 +58,13 @@ def SB_ROW(
         btn["url"] = url
     if callback_data:
         btn["callback_data"] = callback_data
-    tg_style = _STYLE_MAP.get(style, "primary")
-    btn["style"] = tg_style
+    btn["style"] = _STYLE_MAP.get(style, "primary")
     if emoji_id:
         btn["icon_custom_emoji_id"] = emoji_id
     return btn
 
 
-def build_styled_keyboard(rows: list[list[dict] | dict]) -> list[list[dict]]:
+def build_styled_keyboard(rows: list) -> list:
     """
     Accepts either:
       - list of single button dicts (each becomes its own row), or
@@ -84,7 +81,7 @@ def build_styled_keyboard(rows: list[list[dict] | dict]) -> list[list[dict]]:
 
 
 async def send_styled(
-    chat_id: int | str,
+    chat_id,
     text: str,
     rows: list,
     parse_mode: str = "HTML",
@@ -99,18 +96,20 @@ async def send_styled(
     """
     token = bot_token or os.getenv("BOT_TOKEN")
     if not token:
-        logger.error("BOT_TOKEN not set â cannot send styled message")
+        logger.error("BOT_TOKEN not set - cannot send styled message")
         return None
 
-    # Try sending with premium emoji tags first.
-    # If bot owner has Telegram Premium → emoji render as animated.
-    # If not → Telegram returns 400, we auto-strip tags and retry with plain emoji.
+    # --- PREMIUM EMOJI FIX ---
+    # Resolve emoji tags BEFORE hitting the API so we never get a 400.
+    # BOT_IS_PREMIUM=true  -> tags pass through, Telegram renders them animated.
+    # BOT_IS_PREMIUM=false -> <emoji> tags are stripped to plain Unicode fallback.
+    text = await _safe_text(text)
+
     keyboard = build_styled_keyboard(rows)
     reply_markup = {"inline_keyboard": keyboard}
     base = f"https://api.telegram.org/bot{token}"
 
     async def _do_send(txt: str):
-        """Inner send — returns (response_dict, used_text)."""
         async with httpx.AsyncClient(timeout=30) as client:
             if photo_file_id:
                 payload = {
@@ -140,11 +139,10 @@ async def send_styled(
         data = await _do_send(text)
         if not data.get("ok"):
             err_desc = data.get("description", "")
-            # Auto-fallback: if premium emoji not supported, strip and retry
+            # Safety-net: if an emoji tag still somehow slipped through, strip and retry once
             if "Unsupported start tag" in err_desc and "emoji" in err_desc:
-                from utils.premium_emoji import strip_premium_emojis
                 stripped = strip_premium_emojis(text)
-                logger.info("send_styled: premium emoji not supported, retrying with plain emoji")
+                logger.warning("send_styled: emoji tag rejected by Telegram API - stripping and retrying")
                 data = await _do_send(stripped)
                 if not data.get("ok"):
                     logger.warning(f"send_styled retry failed: {data}")
@@ -157,7 +155,7 @@ async def send_styled(
 
 
 async def edit_styled(
-    chat_id: int | str,
+    chat_id,
     message_id: int,
     text: str,
     rows: list,
@@ -169,7 +167,9 @@ async def edit_styled(
     if not token:
         return None
 
-    # Try with premium emoji first; fallback to plain if not supported.
+    # Resolve premium emoji before editing - same fix as send_styled
+    text = await _safe_text(text)
+
     keyboard = build_styled_keyboard(rows)
     base_url = f"https://api.telegram.org/bot{token}/editMessageText"
 
@@ -190,9 +190,8 @@ async def edit_styled(
         if not data.get("ok"):
             err_desc = data.get("description", "")
             if "Unsupported start tag" in err_desc and "emoji" in err_desc:
-                from utils.premium_emoji import strip_premium_emojis
                 stripped = strip_premium_emojis(text)
-                logger.info("edit_styled: premium emoji not supported, retrying with plain emoji")
+                logger.warning("edit_styled: emoji tag rejected by Telegram API - stripping and retrying")
                 data = await _do_edit(stripped)
                 if not data.get("ok"):
                     logger.warning(f"edit_styled retry failed: {data}")
@@ -204,7 +203,7 @@ async def edit_styled(
         return None
 
 
-def campaign_buttons_to_styled_rows(buttons: list[dict]) -> list[list[dict]]:
+def campaign_buttons_to_styled_rows(buttons: list) -> list:
     """
     Convert saved campaign button dicts to styled Bot API rows.
     Input: [{"text": "Join", "url": "https://...", "color": "green"}, ...]
