@@ -361,19 +361,54 @@ async def _watch_for_replies(session_str: str, group, sent_msg_id: int,
 
 
 async def _apply_account_watermark(client, campaign):
+    """
+    Item 17: Apply watermark to account bio.
+    Priority order:
+      1. If admin set watermark_remove_bio=True → clear bio entirely (remove all content).
+      2. If admin set watermark_custom_bio → replace full bio with that text.
+      3. Legacy: append @bot_username and @updates_channel to existing bio.
+    Premium users and owner are exempt (caller is responsible for checking).
+    """
     try:
-        bot_uname     = campaign.get("watermark_bot_username", "")
-        updates_uname = campaign.get("watermark_updates_channel", "")
-        if not bot_uname and not updates_uname:
-            return
         from telethon.tl.functions.account import UpdateProfileRequest
+        from database import get_setting
+
+        remove_bio  = await get_setting("watermark_remove_bio", False)
+        custom_bio  = await get_setting("watermark_custom_bio", "")
+        bot_uname   = campaign.get("watermark_bot_username",   "") or await get_setting("watermark_bot_username", "")
+        up_uname    = campaign.get("watermark_updates_channel","") or await get_setting("watermark_updates_channel", "")
+
         me  = await client.get_me()
         bio = me.about or ""
+
+        if remove_bio and not custom_bio:
+            # Option: wipe the bio completely
+            if bio != "":
+                await client(UpdateProfileRequest(about=""))
+            return
+
+        if custom_bio:
+            # Option: replace entire bio with admin-defined text (preserves premium emojis as-is)
+            if bio != custom_bio[:70]:
+                await client(UpdateProfileRequest(about=custom_bio[:70]))
+            return
+
+        # Legacy: append watermark tags to existing bio
+        if not bot_uname and not up_uname:
+            return
         new_bio = bio
-        if bot_uname and f"@{bot_uname}" not in bio:
-            new_bio = f"{bio} @{bot_uname}".strip()
-        if updates_uname and f"@{updates_uname}" not in new_bio:
-            new_bio = f"{new_bio} @{updates_uname}".strip()
+        if bot_uname and f"@{bot_uname}" not in new_bio:
+            new_bio = f"{new_bio} @{bot_uname}".strip()
+        if up_uname and f"@{up_uname}" not in new_bio:
+            new_bio = f"{new_bio} @{up_uname}".strip()
+        # Item 17: if username watermark causes overflow, drop the last name then append
+        if len(new_bio) > 70:
+            from telethon.tl.functions.account import UpdateProfileRequest as UPR
+            me_full   = await client.get_me()
+            last_name = me_full.last_name or ""
+            if last_name:
+                await client(UPR(last_name=""))  # clear last name to make space
+            new_bio = new_bio[:70]
         if new_bio != bio:
             await client(UpdateProfileRequest(about=new_bio[:70]))
     except Exception as e:

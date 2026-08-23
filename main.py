@@ -14,6 +14,8 @@ from typing import Callable, Any, Awaitable
 
 load_dotenv()
 
+from config import ADMINS  # noqa: placed after load_dotenv so .env is loaded first
+
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s | %(levelname)-8s | %(name)s | %(message)s",
@@ -54,7 +56,7 @@ class BanCheckMiddleware(BaseMiddleware):
 
         if uid:
             from database import users_col
-            from config import ADMINS
+            from config import ADMINS as ADMINS  # noqa: keep for BanCheck
             if uid not in ADMINS:
                 try:
                     user = await users_col.find_one({"telegram_id": uid}, {"is_banned": 1})
@@ -89,6 +91,7 @@ try:
     from handlers.sos            import router as sos_router
     from handlers.profile        import router as profile_router
     from handlers.reseller       import router as reseller_router
+    from handlers.language       import router as language_router   # Item 10
     logger.info("All handlers imported successfully")
 except Exception as e:
     logger.critical(f"Failed to import handlers: {e}", exc_info=True)
@@ -100,6 +103,7 @@ dp.include_router(account_router)
 dp.include_router(campaign_router)
 dp.include_router(logs_router)
 dp.include_router(scraper_router)
+dp.include_router(language_router)      # Item 10
 dp.include_router(ai_router)
 dp.include_router(admin_panel_router)
 dp.include_router(import_export_router)
@@ -224,13 +228,84 @@ async def scheduler_loop():
     while True:
         try:
             now = datetime.datetime.now(tz=IST)
-            if now.hour == 9 and now.minute < 2 and daily_report:
-                await daily_report(bot)
+            # 09:00 IST — daily reports, spam check, DB backup, log file cleanup
+            if now.hour == 9 and now.minute < 2:
+                from scheduler import run_all_daily_tasks
+                await run_all_daily_tasks(bot)
                 await asyncio.sleep(120)
             await asyncio.sleep(60)
         except Exception as e:
             logger.error(f"Scheduler error: {e}")
             await asyncio.sleep(60)
+
+
+# ── Item 18: System lock command + middleware ──────────────────────────────────
+
+class SystemLockMiddleware(BaseMiddleware):
+    """
+    Item 18: Block all non-admin interactions when system_locked=True in DB.
+    The /lock and /unlock admin commands toggle this setting.
+    """
+    async def __call__(self, handler, event, data):
+        uid = None
+        try:
+            if hasattr(event, "message") and event.message:
+                uid = event.message.from_user.id if event.message.from_user else None
+                text = (event.message.text or "").strip()
+                # Always allow lock/unlock commands through
+                if text in ("/lock", "/unlock"):
+                    return await handler(event, data)
+            elif hasattr(event, "callback_query") and event.callback_query:
+                uid = event.callback_query.from_user.id
+        except Exception:
+            pass
+
+        if uid and uid not in ADMINS:
+            try:
+                from database import get_setting
+                locked = await get_setting("system_locked", False)
+                if locked:
+                    try:
+                        if hasattr(event, "message") and event.message:
+                            await bot.send_message(
+                                uid,
+                                "🔒 <b>Bot is temporarily locked for maintenance.</b>\n\n"
+                                "Please try again later."
+                            )
+                        elif hasattr(event, "callback_query") and event.callback_query:
+                            await event.callback_query.answer(
+                                "🔒 Bot locked for maintenance.", show_alert=True
+                            )
+                    except Exception:
+                        pass
+                    return  # Drop the event
+            except Exception:
+                pass
+
+        return await handler(event, data)
+
+
+dp.update.outer_middleware(SystemLockMiddleware())
+
+
+@dp.message(Command("lock"))
+async def cmd_lock(msg: types.Message):
+    from config import ADMINS as admin_ids
+    if msg.from_user.id not in admin_ids:
+        return
+    from database import set_setting
+    await set_setting("system_locked", True)
+    await msg.answer("🔒 <b>System LOCKED.</b> All non-admin interactions are now blocked.")
+
+
+@dp.message(Command("unlock"))
+async def cmd_unlock(msg: types.Message):
+    from config import ADMINS as admin_ids
+    if msg.from_user.id not in admin_ids:
+        return
+    from database import set_setting
+    await set_setting("system_locked", False)
+    await msg.answer("🔓 <b>System UNLOCKED.</b> Bot is accepting interactions again.")
 
 
 async def auto_log_cleanup_loop():

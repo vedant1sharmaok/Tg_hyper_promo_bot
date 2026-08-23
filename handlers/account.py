@@ -540,22 +540,50 @@ async def cb_refresh_acc_selected(call: types.CallbackQuery, state: FSMContext):
             )
             await state.update_data(refresh_phone=real_phone)
         masked = f"{real_phone[:4]}****{real_phone[-3:]}"
-        await thinking.edit_text(f"⏳ Sending OTP to <code>{masked}</code>...", parse_mode="HTML")
-        sent = await asyncio.wait_for(client.send_code_request(real_phone), timeout=30)
-        refresh_login_data[uid] = {
-            "phone": real_phone,
-            "client": client,
-            "phone_code_hash": sent.phone_code_hash,
-            "otp_digits": "",
-        }
-        await thinking.delete()
-        sm = await call.message.answer(
-            f"📩 <b>OTP sent to <code>{masked}</code>!</b>\n\n"
-            "Check your Telegram DMs and tap the digits below:",
-            reply_markup=make_refresh_numpad(""),
+        # Item 12 FIX: read recent OTP messages FROM 42777 — do NOT call send_code_request.
+        # The old code was triggering a new OTP to be sent; correct behaviour is to capture
+        # the last few OTPs already sitting in the account's inbox from Telegram (42777).
+        await thinking.edit_text(
+            f"⏳ Reading recent OTPs from Telegram inbox (<code>{masked}</code>)...",
             parse_mode="HTML"
         )
-        refresh_login_data[uid]["otp_message_id"] = sm.message_id
+        TELEGRAM_OTP_SENDER = 777000  # official Telegram service sender ID
+        try:
+            messages = await client.get_messages(TELEGRAM_OTP_SENDER, limit=5)
+        except Exception:
+            messages = []
+        await client.disconnect()
+
+        if not messages:
+            try:
+                await thinking.edit_text(
+                    "⚠️ <b>No OTP messages found in inbox.</b>\n\n"
+                    "Request a login code from Telegram first (e.g. try logging into "
+                    "an account from Telegram's official app), then tap Refresh OTP again.",
+                    parse_mode="HTML"
+                )
+            except Exception:
+                pass
+            await state.clear()
+            return
+
+        lines = ["📩 <b>Recent OTP codes from Telegram:</b>\n"]
+        import re as _re
+        for m in messages:
+            text_raw = m.raw_text or m.message or ""
+            # Extract numeric code (4–8 digit sequences)
+            codes = _re.findall(r"\b(\d{4,8})\b", text_raw)
+            preview = text_raw[:120].replace("\n", " ")
+            if codes:
+                lines.append(f"🔑 <code>{'  '.join(codes)}</code>\n   ↳ {preview}")
+            else:
+                lines.append(f"📨 {preview}")
+
+        try:
+            await thinking.edit_text("\n".join(lines), parse_mode="HTML")
+        except Exception:
+            await call.message.answer("\n".join(lines), parse_mode="HTML")
+        await state.clear()
     except Exception as e:
         err = str(e)
         if "Cannot send requests while disconnected" in err:

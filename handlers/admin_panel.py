@@ -981,10 +981,21 @@ async def cb_settings(call: types.CallbackQuery):
         InlineKeyboardButton(text="📞 Admin Contact",     callback_data="adm_set_contact"),
     )
     b.row(
-        InlineKeyboardButton(text="🔖 Watermark Bot",     callback_data="adm_set_wm_bot"),
-        InlineKeyboardButton(text="📢 Watermark Channel", callback_data="adm_set_wm_updates"),
+        InlineKeyboardButton(text="🔖 Watermark Username", callback_data="adm_set_wm_bot"),
+        InlineKeyboardButton(text="📢 Watermark Channel",  callback_data="adm_set_wm_updates"),
+    )
+    # Item 17: admin can set custom bio text (replaces full bio) or clear bio entirely
+    b.row(
+        InlineKeyboardButton(text="✏️ Set Custom Bio",     callback_data="adm_set_custom_bio"),
+        InlineKeyboardButton(text="🗑 Remove Bio Content", callback_data="adm_remove_bio"),
     )
     b.row(InlineKeyboardButton(text=prem_lbl, callback_data="adm_toggle_premium"))
+    # Item 15: help guide editor
+    b.row(InlineKeyboardButton(text="📖 Edit Help Guide", callback_data="adm_set_help_guide"))
+    # Item 14: DB backup channel
+    b.row(InlineKeyboardButton(text="🗃️ Set DB Backup Channel", callback_data="adm_set_backup_channel"))
+    # Item 19: UI caption editors
+    b.row(InlineKeyboardButton(text="📝 Edit UI Captions", callback_data="adm_ui_captions"))
     b.row(
         InlineKeyboardButton(text="🔙 Admin Panel", callback_data="adm_back"),
         InlineKeyboardButton(text="🏠 Main Menu",   callback_data="menu_main"),
@@ -1024,21 +1035,59 @@ async def cb_set_something(call: types.CallbackQuery, state: FSMContext):
     key_map = {
         "adm_set_botuser":    ("bot_username",              "🤖 New bot username (without @):"),
         "adm_set_contact":    ("admin_contact_username",    "📞 New admin contact username (without @):"),
-        "adm_set_wm_bot":     ("watermark_bot_username",    "🔖 Bot username to watermark into account bio (without @):\nThis will be added to the bio of every account during campaigns."),
-        "adm_set_wm_updates": ("watermark_updates_channel", "📢 Updates channel username to watermark into account bio (without @):\nThis will be added alongside the bot tag."),
+        "adm_set_wm_bot":     ("watermark_bot_username",    "🔖 Bot username for username watermark (without @):\nIf the second name space runs out, it will be removed and watermark appended."),
+        "adm_set_wm_updates": ("watermark_updates_channel", "📢 Updates channel username watermark (without @)."),
+        "adm_set_custom_bio": ("watermark_custom_bio",      "✏️ Send the <b>custom bio text</b> to set on all non-premium accounts.\n\nThis fully replaces the existing bio. Premium emojis are supported if you have Telegram Premium — just paste them directly.\n\nPremium users and the owner are exempt from watermarking."),
+        "adm_set_help_guide": ("bot_help_guide",            "📖 Send the new <b>Help Guide</b> text.\n\nThis will be shown to users when they tap Help. HTML formatting and premium emojis are supported."),
+        "adm_set_referral_caption":  ("ui_caption_referral",  "📝 Send new caption for the <b>Referral Menu</b>:"),
+        "adm_set_welcome_caption":   ("ui_caption_welcome",   "📝 Send new caption for the <b>Welcome Message</b>:"),
+        "adm_set_accounts_caption":  ("ui_caption_accounts",  "📝 Send new caption for the <b>Accounts Menu</b>:"),
+        "adm_set_campaigns_caption": ("ui_caption_campaigns", "📝 Send new caption for the <b>Campaigns Menu</b>:"),
+        "adm_set_tools_caption":     ("ui_caption_tools",     "📝 Send new caption for the <b>More Tools Menu</b>:"),
+        "adm_set_backup_channel":    ("db_backup_channel",    "🗃️ Send the channel username or ID for <b>daily DB backups</b>:\nExample: @my_backup_channel or -1001234567890"),
     }
     cfg = key_map.get(call.data)
     if not cfg: return
     await state.set_state(AdminStates.setting_val)
     await state.update_data(setting_key=cfg[0])
-    await call.message.answer(cfg[1])
+    b = InlineKeyboardBuilder()
+    b.row(InlineKeyboardButton(text="❌ Cancel", callback_data="adm_settings"))
+    await call.message.answer(cfg[1], reply_markup=b.as_markup())
+
+
+# Item 17: remove bio — sets watermark_remove_bio=True, clears custom bio
+@router.callback_query(F.data == "adm_remove_bio")
+async def cb_remove_bio(call: types.CallbackQuery):
+    if not is_admin(call.from_user.id): return
+    await call.answer()
+    await set_setting("watermark_custom_bio", "")
+    await set_setting("watermark_remove_bio", True)
+    await call.message.answer(
+        "🗑 <b>Bio removal enabled.</b>\n\nOn the next watermark cycle, all non-premium account bios will be cleared.",
+        reply_markup=_back("adm_settings", "🔙 Bot Settings")
+    )
+
 
 @router.message(AdminStates.setting_val)
 async def step_setting_val(msg: types.Message, state: FSMContext):
     data = await state.get_data()
-    val  = msg.text.strip().lstrip("@")
-    await set_setting(data["setting_key"], val)
-    await msg.answer(f"✅ Updated! Value: <code>{val}</code>", reply_markup=_back("adm_settings", "🔙 Bot Settings"))
+    key  = data.get("setting_key", "")
+    rich_keys = {
+        "watermark_custom_bio", "bot_help_guide",
+        "ui_caption_referral", "ui_caption_welcome",
+        "ui_caption_accounts", "ui_caption_campaigns", "ui_caption_tools",
+    }
+    val = msg.text.strip()
+    if key not in rich_keys and val.startswith("@"):
+        val = val.lstrip("@")
+    await set_setting(key, val)
+    # If it was the remove-bio flag, also clear it so custom bio takes precedence
+    if key == "watermark_custom_bio" and val:
+        await set_setting("watermark_remove_bio", False)
+    await msg.answer(
+        f"✅ <b>Saved!</b>\n<code>{val[:200]}</code>",
+        reply_markup=_back("adm_settings", "🔙 Bot Settings")
+    )
     await state.clear()
 
 # ── System Logs ───────────────────────────────────────────────────────────────
@@ -2100,8 +2149,12 @@ async def step_bulk_join_link(msg: types.Message, state: FSMContext):
     link = msg.text.strip()
     await state.clear()
 
-    private_match = re.search(r't\.me/\+([A-Za-z0-9_-]+)', link)
-    public_match  = re.search(r't\.me/([A-Za-z0-9_]+)', link) or re.search(r'@([A-Za-z0-9_]+)', link)
+    # Item 20 FIX: handle t.me/+HASH, t.me/joinchat/HASH, and @username / t.me/username
+    private_match = re.search(r't\.me/\+([A-Za-z0-9_-]+)', link) or re.search(r't\.me/joinchat/([A-Za-z0-9_-]+)', link)
+    public_match  = (
+        re.search(r'@([A-Za-z0-9_]{3,})', link)
+        or re.search(r't\.me/(?!joinchat|\+)([A-Za-z0-9_]{3,})', link)
+    )
 
     if private_match:
         entity  = private_match.group(1)
@@ -2304,7 +2357,13 @@ async def step_bulk_start_link(msg: types.Message, state: FSMContext):
             if not await client.is_user_authorized():
                 results["failed"].append(f"{label} (unauthorized)")
             else:
-                bot_entity = await client.get_entity(bot_username)
+                # Item 20 FIX: get_entity can fail for unseen bots; resolve explicitly
+                try:
+                    bot_entity = await client.get_entity(bot_username)
+                except Exception:
+                    from telethon.tl.functions.contacts import ResolveUsernameRequest
+                    result     = await client(ResolveUsernameRequest(bot_username))
+                    bot_entity = result.users[0] if result.users else result.chats[0]
                 if start_param:
                     await client(StartBotRequest(
                         bot=bot_entity,
@@ -2386,3 +2445,184 @@ def _short_err(e: Exception) -> str:
 
 def register_admin_handlers(dp):
     dp.include_router(router)
+
+
+# ── Item 19: UI Caption Editor ─────────────────────────────────────────────────
+
+@router.callback_query(F.data == "adm_ui_captions")
+async def cb_ui_captions(call: types.CallbackQuery):
+    if not is_admin(call.from_user.id): return
+    await call.answer()
+    b = InlineKeyboardBuilder()
+    b.row(InlineKeyboardButton(text="👋 Welcome",   callback_data="adm_set_welcome_caption"))
+    b.row(InlineKeyboardButton(text="🔗 Referral",  callback_data="adm_set_referral_caption"))
+    b.row(InlineKeyboardButton(text="👤 Accounts",  callback_data="adm_set_accounts_caption"))
+    b.row(InlineKeyboardButton(text="📣 Campaigns", callback_data="adm_set_campaigns_caption"))
+    b.row(InlineKeyboardButton(text="🛠 More Tools", callback_data="adm_set_tools_caption"))
+    b.row(InlineKeyboardButton(text="🔙 Bot Settings", callback_data="adm_settings"))
+    await call.message.answer(
+        "📝 <b>Edit UI Captions</b>\n\n"
+        "Choose which menu caption to edit.\n"
+        "HTML formatting is supported. Premium emojis can be pasted directly — they will not be converted.\n\n"
+        "⚠️ <b>Do not edit database field names or referral link placeholders like <code>{link}</code>.</b>",
+        reply_markup=b.as_markup()
+    )
+
+
+# ── Item 15: Help guide display (user-facing) ──────────────────────────────────
+
+@router.callback_query(F.data == "menu_help")
+async def cb_menu_help(call: types.CallbackQuery):
+    await call.answer()
+    from database import get_setting
+    guide = await get_setting("bot_help_guide", "")
+    if not guide:
+        guide = (
+            "📖 <b>Help Guide</b>\n\n"
+            "• Use /add_account to link a Telegram account.\n"
+            "• Use 📣 Campaigns to create and manage ad campaigns.\n"
+            "• Use 🛠 More Tools for group scraping and auto-join.\n"
+            "• Use 👥 Referrals to earn rewards by inviting friends.\n\n"
+            "Contact admin for support."
+        )
+    b = InlineKeyboardBuilder()
+    b.row(InlineKeyboardButton(text="🏠 Main Menu", callback_data="menu_main"))
+    await call.message.answer(guide, reply_markup=b.as_markup())
+
+
+# ── Item 16: Premium management — give existing plan or create custom ──────────
+
+@router.callback_query(F.data == "adm_give_premium")
+async def cb_give_premium(call: types.CallbackQuery, state: FSMContext):
+    if not is_admin(call.from_user.id): return
+    await call.answer()
+    from database import db
+    plans = await db.premium_plans.find({}).to_list(50)
+    b = InlineKeyboardBuilder()
+    for p in plans:
+        b.row(InlineKeyboardButton(
+            text=f"📦 {p['name']} — {p.get('duration_days', '?')}d",
+            callback_data=f"adm_gp_plan:{str(p['_id'])}"
+        ))
+    b.row(InlineKeyboardButton(text="✏️ Custom Plan", callback_data="adm_gp_custom"))
+    b.row(InlineKeyboardButton(text="🔙 Premium", callback_data="adm_premium"))
+    await state.set_state(AdminStates.give_premium_uid)
+    await call.message.answer(
+        "💎 <b>Give Premium</b>\n\nFirst, send the <b>user ID</b> to give premium to:",
+        reply_markup=b.as_markup()
+    )
+
+
+@router.message(AdminStates.give_premium_uid)
+async def step_give_premium_uid(msg: types.Message, state: FSMContext):
+    try:
+        target_uid = int(msg.text.strip())
+    except ValueError:
+        await msg.answer("⚠️ Send a valid numeric user ID."); return
+    await state.update_data(target_uid=target_uid)
+    # Ask which plan now
+    from database import db
+    plans = await db.premium_plans.find({}).to_list(50)
+    b = InlineKeyboardBuilder()
+    for p in plans:
+        b.row(InlineKeyboardButton(
+            text=f"📦 {p['name']} — {p.get('duration_days', '?')}d",
+            callback_data=f"adm_gp_plan:{str(p['_id'])}"
+        ))
+    b.row(InlineKeyboardButton(text="✏️ Custom Plan", callback_data="adm_gp_custom"))
+    b.row(InlineKeyboardButton(text="❌ Cancel", callback_data="adm_premium"))
+    await msg.answer(
+        f"✅ User ID <code>{target_uid}</code> saved.\nNow choose a plan:",
+        reply_markup=b.as_markup()
+    )
+    await state.set_state(AdminStates.give_premium_plan)
+
+
+@router.callback_query(F.data.startswith("adm_gp_plan:"), AdminStates.give_premium_plan)
+async def cb_give_plan(call: types.CallbackQuery, state: FSMContext):
+    if not is_admin(call.from_user.id): return
+    await call.answer()
+    from database import db, users_col
+    from bson import ObjectId
+    import datetime
+
+    plan_id  = call.data.split(":")[1]
+    data     = await state.get_data()
+    uid      = data.get("target_uid")
+    plan     = await db.premium_plans.find_one({"_id": ObjectId(plan_id)})
+    if not plan or not uid:
+        await call.message.answer("⚠️ Plan or user not found."); await state.clear(); return
+
+    days   = int(plan.get("duration_days", 30))
+    expiry = datetime.datetime.utcnow() + datetime.timedelta(days=days)
+    await users_col.update_one(
+        {"uid": uid},
+        {"$set": {"is_premium": True, "premium_plan": plan["name"], "premium_expires": expiry}},
+        upsert=True
+    )
+    await call.message.answer(
+        f"✅ <b>Premium granted!</b>\n\n"
+        f"👤 User: <code>{uid}</code>\n"
+        f"📦 Plan: <b>{plan['name']}</b>\n"
+        f"⏳ Expires: <code>{expiry.strftime('%Y-%m-%d')}</code>",
+        reply_markup=_back("adm_premium", "🔙 Premium")
+    )
+    try:
+        await call.bot.send_message(
+            uid,
+            f"🎉 <b>Premium activated!</b>\n\nPlan: <b>{plan['name']}</b>\nExpires: <code>{expiry.strftime('%Y-%m-%d')}</code>"
+        )
+    except Exception:
+        pass
+    await state.clear()
+
+
+@router.callback_query(F.data == "adm_gp_custom")
+async def cb_give_premium_custom(call: types.CallbackQuery, state: FSMContext):
+    if not is_admin(call.from_user.id): return
+    await call.answer()
+    await state.set_state(AdminStates.give_premium_custom)
+    await call.message.answer(
+        "✏️ <b>Custom Plan</b>\n\nSend plan details as:\n"
+        "<code>plan_name duration_days</code>\n\n"
+        "Example: <code>VIP 90</code>"
+    )
+
+
+@router.message(AdminStates.give_premium_custom)
+async def step_give_premium_custom(msg: types.Message, state: FSMContext):
+    parts = msg.text.strip().split()
+    if len(parts) < 2:
+        await msg.answer("⚠️ Format: <code>plan_name duration_days</code>"); return
+    try:
+        plan_name = " ".join(parts[:-1])
+        days      = int(parts[-1])
+    except ValueError:
+        await msg.answer("⚠️ Last value must be number of days."); return
+    data = await state.get_data()
+    uid  = data.get("target_uid")
+    if not uid:
+        await msg.answer("⚠️ No user selected. Start over."); await state.clear(); return
+    import datetime
+    from database import users_col
+    expiry = datetime.datetime.utcnow() + datetime.timedelta(days=days)
+    await users_col.update_one(
+        {"uid": uid},
+        {"$set": {"is_premium": True, "premium_plan": plan_name, "premium_expires": expiry}},
+        upsert=True
+    )
+    await msg.answer(
+        f"✅ <b>Custom premium granted!</b>\n\n"
+        f"👤 User: <code>{uid}</code>\n"
+        f"📦 Plan: <b>{plan_name}</b> ({days} days)\n"
+        f"⏳ Expires: <code>{expiry.strftime('%Y-%m-%d')}</code>",
+        reply_markup=_back("adm_premium", "🔙 Premium")
+    )
+    try:
+        await msg.bot.send_message(
+            uid,
+            f"🎉 <b>Premium activated!</b>\n\nPlan: <b>{plan_name}</b>\nExpires: <code>{expiry.strftime('%Y-%m-%d')}</code>"
+        )
+    except Exception:
+        pass
+    await state.clear()

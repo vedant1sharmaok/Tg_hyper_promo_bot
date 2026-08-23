@@ -2,9 +2,10 @@ import asyncio
 import logging
 from telethon import TelegramClient
 from telethon.sessions import StringSession
-from telethon.errors import FloodWaitError
-from telethon.tl.functions.channels import JoinChannelRequest
+from telethon.errors import FloodWaitError, ChatAdminRequiredError
+from telethon.tl.functions.channels import JoinChannelRequest, GetFullChannelRequest
 from telethon.tl.functions.contacts import SearchRequest
+from telethon.tl.types import Channel, Chat, InputPeerChannel, InputPeerChat
 from config import API_ID, API_HASH
 
 logger = logging.getLogger("services.group_scraper")
@@ -28,7 +29,7 @@ async def search_public_groups(session_str: str, keyword: str) -> list:
                     "username": username,
                     "members": getattr(chat, "participants_count", 0),
                 })
-        logger.info(f"search_public_groups: '{keyword}' â {len(results)} results")
+        logger.info(f"search_public_groups: '{keyword}' → {len(results)} results")
     except Exception as e:
         logger.error(f"search_public_groups error: {e}")
         raise
@@ -37,35 +38,140 @@ async def search_public_groups(session_str: str, keyword: str) -> list:
     return results
 
 
-async def fetch_joined_public_groups(session_str: str) -> list:
+async def fetch_joined_groups(
+    session_str: str,
+    include_public: bool = True,
+    include_private: bool = False,
+) -> list:
     """
-    Return usernames of public groups already joined: ['@g1', '@g2', ...]
+    Item 1/2/6: Fetch joined groups without requiring admin status for public groups.
+    For public groups, reading dialogs doesn't need admin rights.
+    For private groups, we still attempt — admin rights may be needed to *post*
+    but not to *list* them.
+
+    Returns list of '@username' for public, 't.me/+HASH' style for private
+    invite-only groups where no username exists (best-effort), or the group title
+    with peer_id for private groups without invite link.
+
+    Always returns every group the account can see — caller filters by type.
     """
     client = TelegramClient(StringSession(session_str), API_ID, API_HASH)
     await client.connect()
     try:
         if not await client.is_user_authorized():
-            logger.warning("fetch_joined_public_groups: session not authorized")
+            logger.warning("fetch_joined_groups: session not authorized")
             return []
 
-        groups = []
+        groups: list[dict] = []
         async for d in client.iter_dialogs():
-            if d.is_group and getattr(d.entity, "username", None):
-                groups.append("@" + d.entity.username)
-        logger.info(f"fetch_joined_public_groups: found {len(groups)} groups")
+            entity = d.entity
+            # Only megagroups, legacy groups and supergroups — exclude channels
+            is_group = False
+            is_public = False
+            username = None
+            invite_link = None
+            title = getattr(entity, "title", "")
+
+            if isinstance(entity, Channel):
+                if entity.megagroup or entity.gigagroup:
+                    is_group = True
+                    username = getattr(entity, "username", None)
+                    is_public = bool(username)
+            elif isinstance(entity, Chat):
+                is_group = True  # legacy small group — always private
+                is_public = False
+
+            if not is_group:
+                continue
+
+            if is_public and include_public:
+                groups.append({
+                    "type": "public",
+                    "username": "@" + username,
+                    "title": title,
+                    "peer_id": str(d.id),
+                })
+            elif not is_public and include_private:
+                # Attempt to fetch invite link for private groups (best-effort)
+                try:
+                    if isinstance(entity, Channel):
+                        full = await client(GetFullChannelRequest(entity))
+                        invite_link = getattr(full.full_chat, "invite_link", None)
+                    elif isinstance(entity, Chat):
+                        from telethon.tl.functions.messages import GetFullChatRequest
+                        full = await client(GetFullChatRequest(entity.id))
+                        invite_link = getattr(full.full_chat, "invite_link", None)
+                except Exception:
+                    pass
+                groups.append({
+                    "type": "private",
+                    "username": invite_link or f"private:{d.id}",
+                    "title": title,
+                    "peer_id": str(d.id),
+                })
+
+        logger.info(
+            f"fetch_joined_groups: {len([g for g in groups if g['type']=='public'])} public, "
+            f"{len([g for g in groups if g['type']=='private'])} private"
+        )
         return groups
     except Exception as e:
-        logger.error(f"fetch_joined_public_groups error: {e}")
+        logger.error(f"fetch_joined_groups error: {e}")
         raise
     finally:
         await client.disconnect()
 
 
-async def join_groups_with_intervals(session_str: str, groups: list, delay: int = 45) -> list:
+async def fetch_joined_public_groups(session_str: str) -> list:
+    """
+    Backwards-compatible wrapper. Returns list of '@username' strings.
+    Item 1: no admin status required for public groups.
+    """
+    groups = await fetch_joined_groups(session_str, include_public=True, include_private=False)
+    return [g["username"] for g in groups]
+
+
+async def fetch_joined_private_groups(session_str: str) -> list:
+    """
+    Item 2: Returns private groups. Admin status needed to post but not to list.
+    """
+    groups = await fetch_joined_groups(session_str, include_public=False, include_private=True)
+    return [g["username"] for g in groups]
+
+
+async def fetch_all_joined_groups(session_str: str) -> list:
+    """Item 6: Returns both public and private joined groups."""
+    groups = await fetch_joined_groups(session_str, include_public=True, include_private=True)
+    return [g["username"] for g in groups]
+
+
+# Item 11: send all group links in fewest messages possible (4096-char chunks)
+def chunk_links(links: list[str], sep: str = "\n") -> list[str]:
+    """Split a list of links into message-sized chunks (≤4096 chars each)."""
+    MAX = 4000  # leave buffer for formatting
+    chunks: list[str] = []
+    current = ""
+    for link in links:
+        part = (sep + link) if current else link
+        if len(current) + len(part) > MAX:
+            if current:
+                chunks.append(current)
+            current = link
+        else:
+            current += part
+    if current:
+        chunks.append(current)
+    return chunks if chunks else ["(no groups found)"]
+
+
+async def join_groups_with_intervals(
+    session_str: str,
+    groups: list,
+    delay: int = 45,
+) -> list:
     """
     Join public groups one by one with a delay to avoid flood limits.
-    groups can be ['@g1', 'g2', ...].
-    Returns list of results: ['@g1', 'Failed:g2:Reason', 'FloodWait:g3:30s', ...]
+    Item 13: delay is now a parameter (custom or default).
     """
     client = TelegramClient(StringSession(session_str), API_ID, API_HASH)
     await client.connect()

@@ -128,27 +128,34 @@ async def _telethon_send(
     text: str,
     media_bytes: bytes | None,
     media_type: str | None,
+    acc_is_premium: bool = False,   # Item 9: TG premium flag for the sending account
 ) -> None:
-    """Send via Telethon user account (no styled buttons)."""
+    """Send via Telethon user account (no styled buttons).
+    Item 9: premium accounts send text as-is (preserving premium emoji);
+    non-premium accounts have custom emoji tags stripped to avoid broken rendering.
+    """
+    from utils.premium_emoji import strip_premium_emojis
+    safe_text = text if acc_is_premium else strip_premium_emojis(text or "")
+
     if media_bytes:
         bio = io.BytesIO(media_bytes)
         bio.name = f"media.{_ext_for_type(media_type)}"
         if media_type == "sticker":
             await client.send_file(group, file=io.BytesIO(media_bytes), force_document=False)
-            if text:
-                await client.send_message(group, text, link_preview=False)
+            if safe_text:
+                await client.send_message(group, safe_text, link_preview=False)
         elif media_type in ("document", "audio", "voice"):
             await client.send_file(
                 group, file=io.BytesIO(media_bytes),
-                caption=text or None, force_document=True,
+                caption=safe_text or None, force_document=True,
             )
         else:
             await client.send_file(
                 group, file=io.BytesIO(media_bytes),
-                caption=text or None, force_document=False,
+                caption=safe_text or None, force_document=False,
             )
-    elif text:
-        await client.send_message(group, text, link_preview=False)
+    elif safe_text:
+        await client.send_message(group, safe_text, link_preview=False)
 
 
 # ── Main dispatcher ───────────────────────────────────────────────────────────
@@ -271,7 +278,16 @@ async def dispatch_campaign(campaign):
                             entity=group, messages=msg_id, from_peer=src_chat
                         )
                     else:
-                        await _telethon_send(client, group, text, media_bytes, media_type)
+                        # Item 9: check if this account has Telegram Premium
+                        acc_premium = acc.get("tg_premium", False)
+                        if not isinstance(acc_premium, bool):
+                            # Auto-detect: query the account's own User object
+                            try:
+                                me = await client.get_me()
+                                acc_premium = bool(getattr(me, "premium", False))
+                            except Exception:
+                                acc_premium = False
+                        await _telethon_send(client, group, text, media_bytes, media_type, acc_premium)
 
                     await logs_col.insert_one({
                         "campaign":      campaign["name"],
