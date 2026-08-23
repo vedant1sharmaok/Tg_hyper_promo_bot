@@ -112,6 +112,8 @@ class AdminStates(StatesGroup):
     reseller_edit      = State()
     bulk_join_link     = State()   # bulk join: waiting for channel/group link
     bulk_start_link    = State()   # bulk start: waiting for bot link
+    give_premium_plan   = State()   # Item 16: choose existing plan
+    give_premium_custom = State()   # Item 16: enter custom plan
 
 # ── /panel ────────────────────────────────────────────────────────────────────
 
@@ -317,9 +319,26 @@ async def step_prem_uid(msg: types.Message, state: FSMContext):
         try: await msg.bot.send_message(uid, "⚠️ Your Premium has been revoked by admin.")
         except Exception: pass
         await state.clear()
+    elif action == "give":
+        # Item 16: show plan picker instead of raw days entry
+        from database import db as _db
+        plans = await _db.premium_plans.find({}).to_list(50)
+        b = InlineKeyboardBuilder()
+        for p in plans:
+            b.row(InlineKeyboardButton(
+                text=f"📦 {p['name']} — {p.get('duration_days', '?')}d",
+                callback_data=f"adm_gp_plan:{str(p['_id'])}"
+            ))
+        b.row(InlineKeyboardButton(text="✏️ Enter custom days", callback_data="adm_gp_custom_days"))
+        b.row(InlineKeyboardButton(text="❌ Cancel", callback_data="adm_premium"))
+        await state.set_state(AdminStates.give_premium_plan)
+        await msg.answer(
+            f"💎 <b>Choose a plan for <code>{uid}</code></b>:",
+            reply_markup=b.as_markup()
+        )
     else:
         await state.set_state(AdminStates.give_premium_days)
-        lbl = {"give": "give", "add": "add", "remove": "remove"}.get(action, "give")
+        lbl = {"add": "add", "remove": "remove"}.get(action, "adjust")
         await msg.answer(f"📅 How many days to {lbl}?")
 
 @router.message(AdminStates.give_premium_days)
@@ -2491,51 +2510,8 @@ async def cb_menu_help(call: types.CallbackQuery):
 
 
 # ── Item 16: Premium management — give existing plan or create custom ──────────
-
-@router.callback_query(F.data == "adm_give_premium")
-async def cb_give_premium(call: types.CallbackQuery, state: FSMContext):
-    if not is_admin(call.from_user.id): return
-    await call.answer()
-    from database import db
-    plans = await db.premium_plans.find({}).to_list(50)
-    b = InlineKeyboardBuilder()
-    for p in plans:
-        b.row(InlineKeyboardButton(
-            text=f"📦 {p['name']} — {p.get('duration_days', '?')}d",
-            callback_data=f"adm_gp_plan:{str(p['_id'])}"
-        ))
-    b.row(InlineKeyboardButton(text="✏️ Custom Plan", callback_data="adm_gp_custom"))
-    b.row(InlineKeyboardButton(text="🔙 Premium", callback_data="adm_premium"))
-    await state.set_state(AdminStates.give_premium_uid)
-    await call.message.answer(
-        "💎 <b>Give Premium</b>\n\nFirst, send the <b>user ID</b> to give premium to:",
-        reply_markup=b.as_markup()
-    )
-
-
-@router.message(AdminStates.give_premium_uid)
-async def step_give_premium_uid(msg: types.Message, state: FSMContext):
-    try:
-        target_uid = int(msg.text.strip())
-    except ValueError:
-        await msg.answer("⚠️ Send a valid numeric user ID."); return
-    await state.update_data(target_uid=target_uid)
-    # Ask which plan now
-    from database import db
-    plans = await db.premium_plans.find({}).to_list(50)
-    b = InlineKeyboardBuilder()
-    for p in plans:
-        b.row(InlineKeyboardButton(
-            text=f"📦 {p['name']} — {p.get('duration_days', '?')}d",
-            callback_data=f"adm_gp_plan:{str(p['_id'])}"
-        ))
-    b.row(InlineKeyboardButton(text="✏️ Custom Plan", callback_data="adm_gp_custom"))
-    b.row(InlineKeyboardButton(text="❌ Cancel", callback_data="adm_premium"))
-    await msg.answer(
-        f"✅ User ID <code>{target_uid}</code> saved.\nNow choose a plan:",
-        reply_markup=b.as_markup()
-    )
-    await state.set_state(AdminStates.give_premium_plan)
+# The adm_give_premium callback and give_premium_uid handler are defined above
+# (original flow preserved). New callbacks for plan selection are below.
 
 
 @router.callback_query(F.data.startswith("adm_gp_plan:"), AdminStates.give_premium_plan)
@@ -2556,8 +2532,8 @@ async def cb_give_plan(call: types.CallbackQuery, state: FSMContext):
     days   = int(plan.get("duration_days", 30))
     expiry = datetime.datetime.utcnow() + datetime.timedelta(days=days)
     await users_col.update_one(
-        {"uid": uid},
-        {"$set": {"is_premium": True, "premium_plan": plan["name"], "premium_expires": expiry}},
+        {"telegram_id": uid},
+        {"$set": {"is_premium": True, "premium_plan": plan["name"], "premium_expiry": expiry}},
         upsert=True
     )
     await call.message.answer(
@@ -2607,8 +2583,8 @@ async def step_give_premium_custom(msg: types.Message, state: FSMContext):
     from database import users_col
     expiry = datetime.datetime.utcnow() + datetime.timedelta(days=days)
     await users_col.update_one(
-        {"uid": uid},
-        {"$set": {"is_premium": True, "premium_plan": plan_name, "premium_expires": expiry}},
+        {"telegram_id": uid},
+        {"$set": {"is_premium": True, "premium_plan": plan_name, "premium_expiry": expiry}},
         upsert=True
     )
     await msg.answer(
