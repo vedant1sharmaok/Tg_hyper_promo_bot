@@ -6,6 +6,7 @@ import filelock
 from fastapi import FastAPI
 from aiogram import Bot, Dispatcher, types, BaseMiddleware
 from aiogram.types import BotCommand, Update
+from aiogram.filters import Command
 from aiogram.fsm.storage.memory import MemoryStorage
 from aiogram.enums import ParseMode
 from contextlib import asynccontextmanager
