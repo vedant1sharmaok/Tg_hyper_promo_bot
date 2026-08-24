@@ -81,9 +81,9 @@ async def cb_menu_sos(call: types.CallbackQuery, state: FSMContext):
     rows = [
         [SB_ROW("❌ Cancel", callback_data="menu_main", style="danger")],
     ]
-    await _menu_edit_or_send(call,
-        "<tg-emoji id="5238025132177369293">📟</tg-emoji>
- <b>Contact Admin (SOS)</b>\n\n"
+    await _menu_edit_or_send(
+    call,
+    '<tg-emoji id="5238025132177369293">📟</tg-emoji> <b>Contact Admin (SOS)</b>\n\n',
         "Type your message below and send it.\n"
         "Admin will reply to you directly here.\n\n"
         "<i>Use for payment issues, account problems, or urgent help.</i>",
