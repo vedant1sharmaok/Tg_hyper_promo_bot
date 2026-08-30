@@ -113,8 +113,8 @@ async def list_joined_groups(msg: types.Message, uid_override: int = None):
     # Ensure @-prefix on every link
     links = [g if g.startswith("@") else f"@{g}" for g in groups]
 
-    # Item 11: chunk into fewest messages (≤4000 chars each)
-    chunks = chunk_links(links, sep="\n")
+    # Fix 2: comma-separated format, chunked into fewest messages
+    chunks = chunk_links(links, sep=", ")
     total  = len(links)
 
     await msg.answer(f"📋 <b>Joined Public Groups — {total} total</b>")
@@ -122,13 +122,13 @@ async def list_joined_groups(msg: types.Message, uid_override: int = None):
         header = f"<b>Part {i}/{len(chunks)}:</b>\n" if len(chunks) > 1 else ""
         await msg.answer(header + chunk)
 
-    # Offer select-all button
+    # Offer select-all button — no trailing text message
     builder = InlineKeyboardBuilder()
     builder.row(InlineKeyboardButton(
         text="✅ Use all for campaign",
         callback_data="scraper_select_all"
     ))
-    await msg.answer("Copy these @usernames into a campaign group list:", reply_markup=builder.as_markup())
+    await msg.answer("✅ Use the usernames above for your campaign:", reply_markup=builder.as_markup())
 
 
 @router.callback_query(F.data == "scraper_select_all")

@@ -69,6 +69,14 @@ async def _send_splash(msg_or_call, uid, bot):
         "splash_caption",
         "👋 <b>Welcome!</b>\n\nTap <b>Dashboard</b> to get started."
     )
+    # Item 7: translate splash caption to user's language preference
+    try:
+        user_doc = await users_col.find_one({"telegram_id": uid}, {"language": 1})
+        user_lang = (user_doc or {}).get("language", "en")
+        if user_lang and user_lang != "en":
+            splash_caption = await auto_translate(splash_caption, user_lang)
+    except Exception:
+        pass
     media_doc = await welcome_media_col.find_one({"type": "splash"})
 
     updates_url  = await get_setting("splash_updates_url", "")
@@ -549,27 +557,93 @@ async def cb_menu_backup(call: types.CallbackQuery):
     await _send_sub(call, "💾 <b>Session Backup</b>", rows)
 
 
+# Fix 7: All supported languages with auto-translate via Google Translate web API
+_LANGUAGES = {
+    "en": "🇬🇧 English",
+    "ru": "🇷🇺 Русский",
+    "ar": "🇸🇦 العربية",
+    "fr": "🇫🇷 Français",
+    "de": "🇩🇪 Deutsch",
+    "es": "🇪🇸 Español",
+    "hi": "🇮🇳 हिन्दी",
+    "pt": "🇧🇷 Português",
+    "tr": "🇹🇷 Türkçe",
+    "id": "🇮🇩 Bahasa Indonesia",
+    "fa": "🇮🇷 فارسی",
+    "bn": "🇧🇩 বাংলা",
+    "ur": "🇵🇰 اردو",
+    "vi": "🇻🇳 Tiếng Việt",
+    "zh": "🇨🇳 中文",
+}
+
 @router.callback_query(F.data == "menu_language")
 async def cb_menu_language(call: types.CallbackQuery):
     await call.answer()
-    rows = [
-        [
-            SB_ROW("🇬🇧 English", callback_data="lang_en", style="success"),
-            SB_ROW("🇮🇳 Hindi",   callback_data="lang_hi", style="success"),
-        ],
-        [SB_ROW("🏠 Main Menu", callback_data="menu_main", style="primary")],
-    ]
-    await _send_sub(call, "🌐 <b>Choose Language</b>", rows)
+    b = InlineKeyboardBuilder()
+    for code, label in _LANGUAGES.items():
+        b.row(InlineKeyboardButton(text=label, callback_data=f"lang_{code}"))
+    b.row(InlineKeyboardButton(text="🏠 Main Menu", callback_data="menu_main"))
+    try:
+        await call.message.edit_text(
+            "🌐 <b>Choose your language</b>\n\nBot messages will be shown in your chosen language.",
+            reply_markup=b.as_markup()
+        )
+    except Exception:
+        await call.message.answer(
+            "🌐 <b>Choose your language</b>\n\nBot messages will be shown in your chosen language.",
+            reply_markup=b.as_markup()
+        )
 
 
 @router.callback_query(F.data.startswith("lang_"))
 async def set_lang(call: types.CallbackQuery):
-    lang = call.data.split("_")[1]
+    lang = call.data.split("_", 1)[1]
+    if lang not in _LANGUAGES:
+        await call.answer("Unknown language.", show_alert=True); return
     await users_col.update_one(
-        {"telegram_id": call.from_user.id}, {"$set": {"language": lang}}, upsert=True
+        {"telegram_id": call.from_user.id},
+        {"$set": {"language": lang}},
+        upsert=True
     )
-    lbl = "English" if lang == "en" else "Hindi"
-    await call.answer(f"✅ Language set to {lbl}")
+    label = _LANGUAGES[lang]
+    await call.answer(f"✅ {label}", show_alert=True)
+
+
+async def auto_translate(text: str, target_lang: str) -> str:
+    """
+    Fix 7: Translate text to target_lang via Google Translate web API.
+    Premium emoji tags (<tg-emoji ...>) are extracted before sending to Google
+    and re-inserted afterward — they are never altered.
+    Returns original text on any error.
+    """
+    if not text or target_lang == "en":
+        return text
+    import re, httpx
+    # Extract premium emoji placeholders
+    _PE_RE = re.compile(r'(<tg-emoji[^>]*>.*?</tg-emoji>)', re.DOTALL | re.IGNORECASE)
+    mapping: dict[str, str] = {}
+    counter = [0]
+    def _replace(m):
+        ph = f"__PE{counter[0]}__"
+        mapping[ph] = m.group(0)
+        counter[0] += 1
+        return ph
+    clean_text = _PE_RE.sub(_replace, text)
+    try:
+        async with httpx.AsyncClient(timeout=10) as client:
+            resp = await client.get(
+                "https://translate.googleapis.com/translate_a/single",
+                params={"client": "gtx", "sl": "auto", "tl": target_lang, "dt": "t", "q": clean_text},
+            )
+            resp.raise_for_status()
+            data = resp.json()
+        translated = "".join(p[0] for p in data[0] if p and p[0])
+        # Restore premium emojis
+        for ph, original in mapping.items():
+            translated = translated.replace(ph, original)
+        return translated
+    except Exception:
+        return text
 
 
 @router.callback_query(F.data == "menu_referral")

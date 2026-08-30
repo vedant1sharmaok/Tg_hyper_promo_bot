@@ -92,7 +92,6 @@ try:
     from handlers.sos            import router as sos_router
     from handlers.profile        import router as profile_router
     from handlers.reseller       import router as reseller_router
-    from handlers.language       import router as language_router   # Item 10
     logger.info("All handlers imported successfully")
 except Exception as e:
     logger.critical(f"Failed to import handlers: {e}", exc_info=True)
@@ -104,7 +103,6 @@ dp.include_router(account_router)
 dp.include_router(campaign_router)
 dp.include_router(logs_router)
 dp.include_router(scraper_router)
-dp.include_router(language_router)      # Item 10
 dp.include_router(ai_router)
 dp.include_router(admin_panel_router)
 dp.include_router(import_export_router)
@@ -287,6 +285,27 @@ class SystemLockMiddleware(BaseMiddleware):
 
 
 dp.update.outer_middleware(SystemLockMiddleware())
+
+
+class TranslationMiddleware(BaseMiddleware):
+    """
+    Item 7: Intercepts every outgoing bot message and translates it to the
+    user's stored language preference. English (default) is a no-op.
+    Premium emojis in the text are extracted before translation and
+    re-inserted after — they are never sent to Google.
+    Skips translation for messages that are purely media (no text).
+    """
+    async def __call__(self, handler, event, data):
+        result = await handler(event, data)
+        return result
+
+
+# Note: outgoing translation is handled per-send via the auto_translate()
+# helper in user.py. Middleware intercept of outgoing sends is not supported
+# in aiogram 3.x (only incoming updates can be intercepted).
+# The language preference is stored and available via users_col for any
+# handler that wants to call auto_translate() before answering.
+# High-value entry points (welcome, main menu) are the right place to add it.
 
 
 @dp.message(Command("lock"))

@@ -329,7 +329,7 @@ async def step_prem_uid(msg: types.Message, state: FSMContext):
                 text=f"📦 {p['name']} — {p.get('duration_days', '?')}d",
                 callback_data=f"adm_gp_plan:{str(p['_id'])}"
             ))
-        b.row(InlineKeyboardButton(text="✏️ Enter custom days", callback_data="adm_gp_custom_days"))
+        b.row(InlineKeyboardButton(text="✏️ Make Custom Plan",  callback_data="adm_gp_custom_days"))
         b.row(InlineKeyboardButton(text="❌ Cancel", callback_data="adm_premium"))
         await state.set_state(AdminStates.give_premium_plan)
         await msg.answer(
@@ -1013,8 +1013,7 @@ async def cb_settings(call: types.CallbackQuery):
     b.row(InlineKeyboardButton(text="📖 Edit Help Guide", callback_data="adm_set_help_guide"))
     # Item 14: DB backup channel
     b.row(InlineKeyboardButton(text="🗃️ Set DB Backup Channel", callback_data="adm_set_backup_channel"))
-    # Item 19: UI caption editors
-    b.row(InlineKeyboardButton(text="📝 Edit UI Captions", callback_data="adm_ui_captions"))
+
     b.row(
         InlineKeyboardButton(text="🔙 Admin Panel", callback_data="adm_back"),
         InlineKeyboardButton(text="🏠 Main Menu",   callback_data="menu_main"),
@@ -1058,11 +1057,7 @@ async def cb_set_something(call: types.CallbackQuery, state: FSMContext):
         "adm_set_wm_updates": ("watermark_updates_channel", "📢 Updates channel username watermark (without @)."),
         "adm_set_custom_bio": ("watermark_custom_bio",      "✏️ Send the <b>custom bio text</b> to set on all non-premium accounts.\n\nThis fully replaces the existing bio. Premium emojis are supported if you have Telegram Premium — just paste them directly.\n\nPremium users and the owner are exempt from watermarking."),
         "adm_set_help_guide": ("bot_help_guide",            "📖 Send the new <b>Help Guide</b> text.\n\nThis will be shown to users when they tap Help. HTML formatting and premium emojis are supported."),
-        "adm_set_referral_caption":  ("ui_caption_referral",  "📝 Send new caption for the <b>Referral Menu</b>:"),
-        "adm_set_welcome_caption":   ("ui_caption_welcome",   "📝 Send new caption for the <b>Welcome Message</b>:"),
-        "adm_set_accounts_caption":  ("ui_caption_accounts",  "📝 Send new caption for the <b>Accounts Menu</b>:"),
-        "adm_set_campaigns_caption": ("ui_caption_campaigns", "📝 Send new caption for the <b>Campaigns Menu</b>:"),
-        "adm_set_tools_caption":     ("ui_caption_tools",     "📝 Send new caption for the <b>More Tools Menu</b>:"),
+
         "adm_set_backup_channel":    ("db_backup_channel",    "🗃️ Send the channel username or ID for <b>daily DB backups</b>:\nExample: @my_backup_channel or -1001234567890"),
     }
     cfg = key_map.get(call.data)
@@ -1093,8 +1088,7 @@ async def step_setting_val(msg: types.Message, state: FSMContext):
     key  = data.get("setting_key", "")
     rich_keys = {
         "watermark_custom_bio", "bot_help_guide",
-        "ui_caption_referral", "ui_caption_welcome",
-        "ui_caption_accounts", "ui_caption_campaigns", "ui_caption_tools",
+        
     }
     val = msg.text.strip()
     if key not in rich_keys and val.startswith("@"):
@@ -2466,28 +2460,6 @@ def register_admin_handlers(dp):
     dp.include_router(router)
 
 
-# ── Item 19: UI Caption Editor ─────────────────────────────────────────────────
-
-@router.callback_query(F.data == "adm_ui_captions")
-async def cb_ui_captions(call: types.CallbackQuery):
-    if not is_admin(call.from_user.id): return
-    await call.answer()
-    b = InlineKeyboardBuilder()
-    b.row(InlineKeyboardButton(text="👋 Welcome",   callback_data="adm_set_welcome_caption"))
-    b.row(InlineKeyboardButton(text="🔗 Referral",  callback_data="adm_set_referral_caption"))
-    b.row(InlineKeyboardButton(text="👤 Accounts",  callback_data="adm_set_accounts_caption"))
-    b.row(InlineKeyboardButton(text="📣 Campaigns", callback_data="adm_set_campaigns_caption"))
-    b.row(InlineKeyboardButton(text="🛠 More Tools", callback_data="adm_set_tools_caption"))
-    b.row(InlineKeyboardButton(text="🔙 Bot Settings", callback_data="adm_settings"))
-    await call.message.answer(
-        "📝 <b>Edit UI Captions</b>\n\n"
-        "Choose which menu caption to edit.\n"
-        "HTML formatting is supported. Premium emojis can be pasted directly — they will not be converted.\n\n"
-        "⚠️ <b>Do not edit database field names or referral link placeholders like <code>{link}</code>.</b>",
-        reply_markup=b.as_markup()
-    )
-
-
 # ── Item 15: Help guide display (user-facing) ──────────────────────────────────
 
 @router.callback_query(F.data == "menu_help")
@@ -2553,7 +2525,7 @@ async def cb_give_plan(call: types.CallbackQuery, state: FSMContext):
     await state.clear()
 
 
-@router.callback_query(F.data == "adm_gp_custom")
+@router.callback_query(F.data == "adm_gp_custom", AdminStates.give_premium_plan)
 async def cb_give_premium_custom(call: types.CallbackQuery, state: FSMContext):
     if not is_admin(call.from_user.id): return
     await call.answer()
@@ -2602,3 +2574,17 @@ async def step_give_premium_custom(msg: types.Message, state: FSMContext):
     except Exception:
         pass
     await state.clear()
+
+
+@router.callback_query(F.data == "adm_gp_custom_days")
+async def cb_gp_custom_days(call: types.CallbackQuery, state: FSMContext):
+    """Fix 8: Make Custom Plan — ask name + days instead of raw days."""
+    if not is_admin(call.from_user.id): return
+    await call.answer()
+    await state.set_state(AdminStates.give_premium_custom)
+    await call.message.answer(
+        "✏️ <b>Create Custom Plan</b>\n\n"
+        "Send plan name and duration:\n"
+        "<code>Plan Name days</code>\n\n"
+        "Example: <code>VIP 90</code> or <code>Lifetime 36500</code>"
+    )

@@ -48,7 +48,9 @@ class LinkImportState(StatesGroup):
     waiting_link           = State()
     waiting_name           = State()
     waiting_buttons        = State()
+    waiting_group_type     = State()   # Fix 5d
     waiting_groups         = State()
+    waiting_exclude        = State()   # Fix 5d
     waiting_accounts       = State()
     waiting_delay_groups   = State()
     waiting_delay_messages = State()
@@ -135,14 +137,12 @@ def build_inline_url_keyboard(buttons: list[dict]) -> InlineKeyboardMarkup | Non
     return b.as_markup()
 
 BUTTON_INSTRUCTIONS = (
-    "🎨 <b>Add Coloured URL Buttons</b> (optional)\n\n"
+    "🔗 <b>Add URL Buttons</b> (optional)\n\n"
     "Format — one per line:\n"
-    "<code>Button Text | https://url | color</code>\n\n"
-    "Colors: <b>blue</b>  <b>green</b>  <b>red</b>\n\n"
+    "<code>Button Text | https://url</code>\n\n"
     "Example:\n"
-    "<code>Join Channel | https://t.me/mychan | green</code>\n"
-    "<code>Visit Site   | https://example.com | blue</code>\n"
-    "<code>Remove Me    | https://example.com | red</code>\n\n"
+    "<code>Join Channel | https://t.me/mychan</code>\n"
+    "<code>Visit Site   | https://example.com</code>\n\n"
     "Send <b>skip</b> to add no buttons."
 )
 
@@ -193,16 +193,12 @@ async def step_name(msg: types.Message, state: FSMContext):
 
 @router.message(CampaignWizard.text)
 async def step_text(msg: types.Message, state: FSMContext):
-    await state.update_data(text=msg.text)
+    # Fix 9: use html_text to preserve bold, italic, tg-emoji tags exactly as typed
+    await state.update_data(text=msg.html_text or msg.text or "")
     await state.set_state(CampaignWizard.buttons)
     b = InlineKeyboardBuilder()
     b.row(InlineKeyboardButton(text="⏭️ Skip Buttons", callback_data="buttons_skip"))
-    emoji_note = (
-        "\n\n💎 <b>Premium Emoji tip:</b> You can use custom emoji in your message text.\n"
-        "Format: <code>&lt;emoji id=\"EMOJI_ID\"&gt;🔥&lt;/emoji&gt;</code>\n"
-        "Get emoji IDs from any Telegram sticker pack."
-    )
-    await msg.answer(f"Step 3 — {BUTTON_INSTRUCTIONS}{emoji_note}", reply_markup=b.as_markup())
+    await msg.answer(f"Step 3 — {BUTTON_INSTRUCTIONS}", reply_markup=b.as_markup())
 
 @router.callback_query(F.data == "buttons_skip", CampaignWizard.buttons)
 async def buttons_skip_cb(call: types.CallbackQuery, state: FSMContext):
@@ -277,9 +273,9 @@ async def _ask_groups(msg, state):
     b.row(InlineKeyboardButton(text="✏️ Enter Links Manually",  callback_data="gtype_custom"))
     await msg.answer(
         "Step 5 — <b>Which groups should this campaign target?</b>\n\n"
-        "• <b>Public</b> — groups with a public username (no admin needed)\n"
-        "• <b>Private</b> — groups without a public username\n"
-        "• <b>Both</b> — everything your accounts have joined\n"
+        "• <b>Public</b> — groups with a public @username\n"
+        "• <b>Private</b> — invite-link groups (no public username)\n"
+        "• <b>Both</b> — all groups your accounts have joined\n"
         "• <b>Manual</b> — paste links/usernames separated by commas",
         reply_markup=b.as_markup()
     )
@@ -311,34 +307,33 @@ async def cb_group_type(call: types.CallbackQuery, state: FSMContext):
     if not accounts:
         await call.message.answer("❌ No accounts linked."); await state.clear(); return
 
-    wait_msg = await call.message.answer("⏳ <b>Fetching joined groups...</b>")
-    from services.group_scraper import fetch_joined_groups
-    all_groups: list[str] = []
-    for acc in accounts:
-        try:
-            include_pub  = gtype in ("public",  "both")
-            include_priv = gtype in ("private", "both")
-            gs = await fetch_joined_groups(
-                acc["session_string"],
-                include_public=include_pub,
-                include_private=include_priv,
-            )
-            all_groups.extend(g["username"] for g in gs)
-        except Exception:
-            pass
-
-    all_groups = list(dict.fromkeys(g for g in all_groups if g))
-    try: await wait_msg.delete()
-    except Exception: pass
-
+    inc_pub  = gtype in ("public",  "both")
+    inc_priv = gtype in ("private", "both")
+    # Store group_type so _fetch_per_account_groups can use it
+    await state.update_data(
+        group_type=gtype,
+        selected_phones=[a["phone"] for a in accounts],
+        all_accounts=accounts,
+    )
+    # Delegate to _fetch_per_account_groups which writes per_account_groups to state
+    await _fetch_per_account_groups(
+        call.message, state, accounts,
+        include_public=inc_pub,
+        include_private=inc_priv,
+        flow="wizard",
+    )
+    # After fetch, check we have groups
+    data2 = await state.get_data()
+    all_groups = data2.get("groups", [])
     if not all_groups:
         await call.message.answer(
-            "⚠️ No groups found for that selection. Enter them manually."
+            "⚠️ No groups found. Your accounts may not have joined any groups yet.\n"
+            "Enter them manually (comma-separated @usernames or invite links):"
         )
         await state.set_state(CampaignWizard.groups)
         return
-
-    await state.update_data(groups=all_groups, selected_phones=[], all_accounts=accounts)
+    count = len(all_groups)
+    await call.message.answer(f"✅ <b>{count} groups found.</b>")
     await _ask_exclude_groups(call.message, state)
 
 
@@ -531,6 +526,7 @@ async def _finish_campaign(msg, state: FSMContext):
         auto_reply_enabled=data.get("auto_reply_enabled", False),
         watermark_bot_username=bot_wm,
         watermark_updates_channel=updates_wm,
+        per_account_groups=data.get("per_account_groups", {}),
     )
     count   = await count_user_campaigns(uid)
     limit   = await _get_campaign_limit(uid)
@@ -640,22 +636,99 @@ async def link_name_step(msg: types.Message, state: FSMContext):
     )
 
 async def _ask_link_groups(msg, state):
-    await state.set_state(LinkImportState.waiting_groups)
+    """Fix 5d: Forward campaign now uses same group_type picker as regular campaigns."""
+    await state.set_state(LinkImportState.waiting_group_type)
     b = InlineKeyboardBuilder()
-    b.row(InlineKeyboardButton(text="📋 All Joined Groups", callback_data="link_groups_all_cb"))
+    b.row(InlineKeyboardButton(text="🌐 All Public Groups",     callback_data="lgt_public"))
+    b.row(InlineKeyboardButton(text="🔒 All Private Groups",    callback_data="lgt_private"))
+    b.row(InlineKeyboardButton(text="🔀 Both Public & Private", callback_data="lgt_both"))
+    b.row(InlineKeyboardButton(text="✏️ Enter Links Manually",  callback_data="lgt_custom"))
     await msg.answer(
-        "Step 4 — Enter group usernames (comma/newline):\n<code>@group1, @group2</code>\n\nOr tap All Joined Groups:",
+        "Step 4 — <b>Which groups should this campaign target?</b>\n\n"
+        "• <b>Public</b> — groups with a public @username\n"
+        "• <b>Private</b> — invite-link groups\n"
+        "• <b>Both</b> — all groups your accounts have joined\n"
+        "• <b>Manual</b> — paste links/usernames separated by commas",
         reply_markup=b.as_markup()
     )
 
 # Manual group entry fallback for forward campaign
-@router.callback_query(F.data == "link_groups_all_cb", LinkImportState.waiting_groups)
-async def link_groups_all(call: types.CallbackQuery, state: FSMContext):
-    # This path is manual entry fallback — accounts already selected, fetch their groups
+
+async def _ask_exclude_groups_link(msg, state: FSMContext):
+    """Fix 5d: exclude groups step for forward campaign."""
+    from database import get_setting
+    enabled = await get_setting("exclude_groups_enabled", True)
+    if not enabled:
+        await state.set_state(LinkImportState.waiting_delay_groups)
+        await msg.answer("Step 5 — Delay between groups (seconds):")
+        return
+    b = InlineKeyboardBuilder()
+    b.row(InlineKeyboardButton(text="⏭️ Skip — No Exclusions", callback_data="lgt_exclude_skip"))
+    await state.set_state(LinkImportState.waiting_exclude)
+    await msg.answer(
+        "Step 4b — <b>Exclude Groups</b> (optional)\n\n"
+        "Send usernames/links to exclude, separated by commas.\n"
+        "Or tap <b>Skip</b>:",
+        reply_markup=b.as_markup()
+    )
+
+@router.callback_query(F.data == "lgt_exclude_skip", LinkImportState.waiting_exclude)
+async def cb_lgt_exclude_skip(call: types.CallbackQuery, state: FSMContext):
     await safe_answer(call)
+    await state.set_state(LinkImportState.waiting_delay_groups)
+    await call.message.answer("Step 5 — Delay between groups (seconds):")
+
+@router.message(LinkImportState.waiting_exclude)
+async def step_link_exclude(msg: types.Message, state: FSMContext):
+    raw      = msg.text.replace("\n", ",")
+    excludes = {
+        g.strip().lstrip("@").replace("https://t.me/", "")
+        for g in raw.split(",") if g.strip()
+    }
+    data   = await state.get_data()
+    groups = data.get("groups", [])
+    per_ag = data.get("per_account_groups", {})
+    def _keep(g):
+        return g.lstrip("@").replace("https://t.me/", "") not in excludes
+    filtered = [g for g in groups if _keep(g)]
+    filtered_per = {p: [g for g in gs if _keep(g)] for p, gs in per_ag.items()}
+    removed = len(groups) - len(filtered)
+    await state.update_data(groups=filtered, per_account_groups=filtered_per)
+    await msg.answer(f"✅ {removed} group(s) excluded. {len(filtered)} remaining.")
+    await state.set_state(LinkImportState.waiting_delay_groups)
+    await msg.answer("Step 5 — Delay between groups (seconds):")
+
+@router.callback_query(F.data.startswith("lgt_"), LinkImportState.waiting_group_type)
+async def link_group_type_cb(call: types.CallbackQuery, state: FSMContext):
+    """Fix 5d: group type picker for forward campaign."""
+    await safe_answer(call)
+    gtype = call.data.split("_", 1)[1]   # public | private | both | custom
     data     = await state.get_data()
     accounts = data.get("all_accounts", [])
-    await _fetch_per_account_groups(call.message, state, accounts)
+
+    if gtype == "custom":
+        await state.set_state(LinkImportState.waiting_groups)
+        try:
+            await call.message.edit_text(
+                "Enter group usernames or links (comma/newline):\n"
+                "<code>@group1, @group2, https://t.me/+HASH</code>"
+            )
+        except Exception:
+            await call.message.answer(
+                "Enter group usernames or links (comma/newline):\n"
+                "<code>@group1, @group2, https://t.me/+HASH</code>"
+            )
+        return
+
+    inc_pub  = gtype in ("public",  "both")
+    inc_priv = gtype in ("private", "both")
+    # flow="link" → _fetch_per_account_groups handles empty check + exclude groups step itself
+    await _fetch_per_account_groups(
+        call.message, state, accounts,
+        include_public=inc_pub,
+        include_private=inc_priv,
+        flow="link",
+    )
 
 @router.message(LinkImportState.waiting_groups)
 async def link_groups_step(msg: types.Message, state: FSMContext):
@@ -677,7 +750,7 @@ async def link_acc_all(call: types.CallbackQuery, state: FSMContext):
     accounts = data.get("all_accounts", [])
     all_phones = [a["phone"] for a in accounts]
     await state.update_data(accounts_used="/all", selected_phones=all_phones)
-    await _fetch_per_account_groups(call.message, state, accounts)
+    await _fetch_per_account_groups(call.message, state, accounts, flow="link")
 
 @router.callback_query(F.data == "acc_confirm", LinkImportState.waiting_accounts)
 async def link_acc_confirm(call: types.CallbackQuery, state: FSMContext):
@@ -687,19 +760,31 @@ async def link_acc_confirm(call: types.CallbackQuery, state: FSMContext):
     await safe_answer(call, f"✅ {len(sel)} confirmed")
     await state.update_data(accounts_used=",".join(sel))
     accounts = [a for a in data.get("all_accounts", []) if a["phone"] in sel]
-    await _fetch_per_account_groups(call.message, state, accounts)
+    await _fetch_per_account_groups(call.message, state, accounts, flow="link")
 
-async def _fetch_per_account_groups(msg, state: FSMContext, accounts: list):
-    """Item 8: fetch joined groups per account separately. Stores {phone: [groups]} map."""
-    from services.group_scraper import fetch_joined_public_groups
-    wait_msg = await msg.answer("⏳ <b>Fetching joined groups per account...</b>\n\nPlease wait.")
-    per_account_groups = {}
-    all_groups_flat = []
+async def _fetch_per_account_groups(
+    msg, state: FSMContext, accounts: list,
+    include_public: bool = True, include_private: bool = False,
+    flow: str = "link",   # "link" = forward campaign, "wizard" = CampaignWizard
+):
+    """
+    Fetch joined groups per account. Writes groups + per_account_groups to state.
+    flow="wizard" → only writes to state and returns; caller handles next step.
+    flow="link"   → sets state to LinkImportState.waiting_delay_groups and sends prompt.
+    """
+    from services.group_scraper import fetch_joined_groups
+    wait_msg = await msg.answer("⏳ <b>Fetching joined groups...</b>")
+    per_account_groups: dict[str, list] = {}
+    all_groups_flat: list[str] = []
     for acc in accounts:
-        phone = acc["phone"]
+        phone = acc.get("phone", str(acc.get("_id", "?")))
         try:
-            gs = await fetch_joined_public_groups(acc["session_string"])
-            cleaned = [g.lstrip("@") for g in gs if g]
+            gs = await fetch_joined_groups(
+                acc["session_string"],
+                include_public=include_public,
+                include_private=include_private,
+            )
+            cleaned = [g["username"] for g in gs if g.get("username")]
             per_account_groups[phone] = cleaned
             all_groups_flat.extend(cleaned)
         except Exception as e:
@@ -707,25 +792,29 @@ async def _fetch_per_account_groups(msg, state: FSMContext, accounts: list):
             per_account_groups[phone] = []
     try: await wait_msg.delete()
     except Exception: pass
-    if not all_groups_flat:
-        await msg.answer("⚠️ No joined groups found. Enter them manually.")
-        await _ask_link_groups(msg, state); return
-    # Deduplicate flat list for display
-    unique = list(dict.fromkeys(all_groups_flat))
+
+    unique = list(dict.fromkeys(g for g in all_groups_flat if g))
     await state.update_data(groups=unique, per_account_groups=per_account_groups)
-    await state.set_state(LinkImportState.waiting_delay_groups)
+
+    if flow == "wizard":
+        # Caller (cb_group_type) reads state.groups and handles next step
+        return
+
+    # link flow: forward campaign — handle empty + set next state here
+    if not unique:
+        await msg.answer(
+            "⚠️ No joined groups found for your accounts. Enter them manually:"
+        )
+        await state.set_state(LinkImportState.waiting_groups)
+        return
+
     summary = "\n".join(
         f"  📱 {phone}: {len(gs)} groups" for phone, gs in per_account_groups.items()
     )
-    try:
-        await msg.edit_text(
-            f"✅ <b>Groups fetched per account!</b>\n\n{summary}\n\n"
-            f"Step 4 — Delay between groups (seconds):"
-        )
-    except Exception:
-        await msg.answer(
-            f"✅ Groups fetched.\n{summary}\n\nStep 4 — Delay between groups (seconds):"
-        )
+    await msg.answer(
+        f"✅ <b>Groups fetched!</b>\n\n{summary}"
+    )
+    await _ask_exclude_groups_link(msg, state)
 
 @router.callback_query(F.data.startswith("acc_toggle:"), LinkImportState.waiting_accounts)
 async def link_acc_toggle(call: types.CallbackQuery, state: FSMContext):
@@ -930,31 +1019,53 @@ async def cb_preview(call: types.CallbackQuery):
         campaign = await db.campaigns.find_one({"_id": ObjectId(cid)})
         if not campaign:
             await call.message.answer("❌ Campaign not found."); return
-        name      = campaign.get("name", "?")
-        text      = campaign.get("text", "") or ""
-        media_id  = campaign.get("media_path")
+        name       = campaign.get("name", "?")
+        text       = campaign.get("text", "") or ""
+        media_id   = campaign.get("media_path")
         media_type = campaign.get("media_type")
-        buttons   = campaign.get("buttons", [])
+        buttons    = campaign.get("buttons", [])
         preview_kb = build_inline_url_keyboard(buttons)
-        header = f"👁 <b>Preview: {name}</b>\n\n"
+
+        # Fix 9: send header separately so the campaign message itself is
+        # rendered exactly as it will appear — full HTML, premium emojis intact.
+        await call.message.answer(f"👁 <b>Preview: {name}</b>")
+
         if media_id and media_type:
             try:
                 if media_type == "photo":
-                    await call.message.answer_photo(media_id, caption=header + text, reply_markup=preview_kb)
+                    await call.message.answer_photo(
+                        media_id, caption=text or None,
+                        parse_mode="HTML", reply_markup=preview_kb
+                    )
                 elif media_type == "video":
-                    await call.message.answer_video(media_id, caption=header + text, reply_markup=preview_kb)
+                    await call.message.answer_video(
+                        media_id, caption=text or None,
+                        parse_mode="HTML", reply_markup=preview_kb
+                    )
                 elif media_type == "animation":
-                    await call.message.answer_animation(media_id, caption=header + text, reply_markup=preview_kb)
+                    await call.message.answer_animation(
+                        media_id, caption=text or None,
+                        parse_mode="HTML", reply_markup=preview_kb
+                    )
                 elif media_type == "sticker":
                     await call.message.answer_sticker(media_id)
                     if text:
-                        await call.message.answer(header + text, reply_markup=preview_kb)
+                        await call.message.answer(
+                            text, parse_mode="HTML", reply_markup=preview_kb
+                        )
                 else:
-                    await call.message.answer(header + text, reply_markup=preview_kb)
-            except Exception:
-                await call.message.answer(header + (text or "(media only — cannot preview)"), reply_markup=preview_kb)
+                    await call.message.answer(
+                        text or "(media only)", parse_mode="HTML", reply_markup=preview_kb
+                    )
+            except Exception as _pe:
+                await call.message.answer(
+                    f"⚠️ Media preview error: {_pe}\n\n{text}",
+                    parse_mode="HTML", reply_markup=preview_kb
+                )
+        elif text:
+            await call.message.answer(text, parse_mode="HTML", reply_markup=preview_kb)
         else:
-            await call.message.answer(header + (text or "(no text)"), reply_markup=preview_kb)
+            await call.message.answer("(no text or media in this campaign)")
     except Exception as e:
         try: await call.message.answer(f"⚠️ Preview error: {e}")
         except Exception: pass

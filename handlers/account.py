@@ -569,15 +569,21 @@ async def cb_refresh_acc_selected(call: types.CallbackQuery, state: FSMContext):
 
         lines = ["📩 <b>Recent OTP codes from Telegram:</b>\n"]
         import re as _re
+        import pytz as _pytz
+        _IST = _pytz.timezone("Asia/Kolkata")
         for m in messages:
             text_raw = m.raw_text or m.message or ""
-            # Extract numeric code (4–8 digit sequences)
-            codes = _re.findall(r"\b(\d{4,8})\b", text_raw)
-            preview = text_raw[:120].replace("\n", " ")
+            codes    = _re.findall(r"\b(\d{4,8})\b", text_raw)
+            preview  = text_raw[:120].replace("\n", " ")
+            # Timestamp: convert UTC → IST (or local if pytz unavailable)
+            try:
+                ts = m.date.astimezone(_IST).strftime("%d %b %Y, %I:%M %p IST")
+            except Exception:
+                ts = str(m.date)
             if codes:
-                lines.append(f"🔑 <code>{'  '.join(codes)}</code>\n   ↳ {preview}")
+                lines.append(f"🔑 <code>{'  '.join(codes)}</code>  🕐 <i>{ts}</i>\n   ↳ {preview}")
             else:
-                lines.append(f"📨 {preview}")
+                lines.append(f"📨 <i>{ts}</i>\n   ↳ {preview}")
 
         try:
             await thinking.edit_text("\n".join(lines), parse_mode="HTML")

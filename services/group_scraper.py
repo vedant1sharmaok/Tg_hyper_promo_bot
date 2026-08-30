@@ -73,12 +73,15 @@ async def fetch_joined_groups(
             title = getattr(entity, "title", "")
 
             if isinstance(entity, Channel):
-                if entity.megagroup or entity.gigagroup:
-                    is_group = True
-                    username = getattr(entity, "username", None)
+                # Fix 3: broadcast=True means it's a channel (one-way), not a group.
+                # megagroup/gigagroup flags are supplementary — the reliable signal is
+                # NOT broadcast. This catches all supergroup variants including legacy ones.
+                if not getattr(entity, "broadcast", True):
+                    is_group  = True
+                    username  = getattr(entity, "username", None) or ""
                     is_public = bool(username)
             elif isinstance(entity, Chat):
-                is_group = True  # legacy small group — always private
+                is_group  = True  # legacy small group — always private
                 is_public = False
 
             if not is_group:
@@ -86,13 +89,15 @@ async def fetch_joined_groups(
 
             if is_public and include_public:
                 groups.append({
-                    "type": "public",
+                    "type":     "public",
                     "username": "@" + username,
-                    "title": title,
-                    "peer_id": str(d.id),
+                    "title":    title,
+                    "peer_id":  str(d.id),
                 })
             elif not is_public and include_private:
-                # Attempt to fetch invite link for private groups (best-effort)
+                # Always include private groups — Telethon can send to peer ID directly.
+                # Try to get an invite link as a bonus; fall back to peer ID string.
+                invite_link = None
                 try:
                     if isinstance(entity, Channel):
                         full = await client(GetFullChannelRequest(entity))
@@ -101,13 +106,17 @@ async def fetch_joined_groups(
                         from telethon.tl.functions.messages import GetFullChatRequest
                         full = await client(GetFullChatRequest(entity.id))
                         invite_link = getattr(full.full_chat, "invite_link", None)
-                except Exception:
-                    pass
+                except Exception as _e:
+                    logger.debug(f"Invite link fetch failed for {title}: {_e}")
+                # Use invite link if available, otherwise store numeric peer ID.
+                # The dispatcher resolves both formats via Telethon get_entity().
+                peer_id_str = str(d.id)
+                link_val    = invite_link or peer_id_str
                 groups.append({
-                    "type": "private",
-                    "username": invite_link or f"private:{d.id}",
-                    "title": title,
-                    "peer_id": str(d.id),
+                    "type":     "private",
+                    "username": link_val,
+                    "title":    title,
+                    "peer_id":  peer_id_str,
                 })
 
         logger.info(

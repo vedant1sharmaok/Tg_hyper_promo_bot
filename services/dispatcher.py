@@ -163,6 +163,14 @@ async def dispatch_campaign(campaign):
                 try:
                     sent = None
 
+                    # Resolve group identifier — Telethon needs int for peer IDs,
+                    # accepts @username strings and t.me/+HASH invite links as-is.
+                    try:
+                        resolved_group = int(group) if group.lstrip("-").isdigit() else group
+                    except (ValueError, AttributeError):
+                        resolved_group = group
+                    group = resolved_group
+
                     if forwarded_from and forwarded_msg_id:
                         fwd_result = await client.forward_messages(
                             entity=group,
