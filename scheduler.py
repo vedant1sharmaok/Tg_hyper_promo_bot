@@ -136,5 +136,5 @@ async def run_all_daily_tasks(bot: Bot):
     """Master daily runner — call this once from main.py scheduler loop."""
     await daily_report(bot)
     await daily_spam_check(bot)
-    await delete_old_local_logs()
-    await daily_db_backup(bot)
+    # DB backup and local log cleanup now run on their own schedules:
+    #   services/db_backup.backup_loop and services/log_maintenance.cleanup_loop (see main.py)

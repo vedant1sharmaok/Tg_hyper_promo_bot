@@ -49,16 +49,18 @@ def SB_ROW(
     text: str,
     url: str = None,
     callback_data: str = None,
-    style: str = "primary",
+    style: str = None,
     emoji_id: str = None,
 ) -> dict:
-    """Build a single styled button dict."""
+    """Build a single button dict. style=None -> colour is picked automatically
+    from the label/callback (utils/button_style.auto_style)."""
     btn = {"text": text}
     if url:
         btn["url"] = url
     if callback_data:
         btn["callback_data"] = callback_data
-    btn["style"] = _STYLE_MAP.get(style, "primary")
+    if style:
+        btn["style"] = _STYLE_MAP.get(style, "primary")
     if emoji_id:
         btn["icon_custom_emoji_id"] = emoji_id
     return btn

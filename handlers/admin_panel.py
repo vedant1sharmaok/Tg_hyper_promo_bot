@@ -1,4 +1,5 @@
 import asyncio
+import re
 import logging
 import datetime
 from aiogram import Router, types, F
@@ -61,6 +62,7 @@ def admin_panel_keyboard() -> InlineKeyboardMarkup:
         InlineKeyboardButton(text="📋 System Logs",       callback_data="adm_syslogs"),
         InlineKeyboardButton(text="🧹 Clean Old Logs",    callback_data="adm_cleanlogs"),
     )
+    b.row(InlineKeyboardButton(text="🗃️ Backup & Logs",   callback_data="adm_bklogs"))
     b.row(
         InlineKeyboardButton(text="📣 All Campaigns",     callback_data="adm_all_campaigns"),
         InlineKeyboardButton(text="🔐 All Accounts",      callback_data="adm_all_accounts"),
@@ -321,13 +323,12 @@ async def step_prem_uid(msg: types.Message, state: FSMContext):
         await state.clear()
     elif action == "give":
         # Item 16: show plan picker instead of raw days entry
-        from database import db as _db
-        plans = await _db.premium_plans.find({}).to_list(50)
+        plans = await get_premium_plans()
         b = InlineKeyboardBuilder()
         for p in plans:
             b.row(InlineKeyboardButton(
-                text=f"📦 {p['name']} — {p.get('duration_days', '?')}d",
-                callback_data=f"adm_gp_plan:{str(p['_id'])}"
+                text=f"📦 {p['name']} — {p.get('days', '?')}d",
+                callback_data=f"adm_gp_plan:{p['id']}"
             ))
         b.row(InlineKeyboardButton(text="✏️ Make Custom Plan",  callback_data="adm_gp_custom_days"))
         b.row(InlineKeyboardButton(text="❌ Cancel", callback_data="adm_premium"))
@@ -352,7 +353,10 @@ async def step_prem_days(msg: types.Message, state: FSMContext):
 
     if action == "give":
         exp = now + datetime.timedelta(days=days)
-        await users_col.update_one({"telegram_id": uid}, {"$set": {"is_premium": True, "premium_expiry": exp}}, upsert=True)
+        await users_col.update_one({"telegram_id": uid}, {"$set": {"is_premium": True, "premium_expiry": exp},
+                                                          "$unset": {"premium_limits": ""}}, upsert=True)
+        from database import unfreeze_user_accounts
+        await unfreeze_user_accounts(uid)
         await msg.answer(f"✅ Gave {days} days premium to <code>{uid}</code>. Expires {exp.strftime('%Y-%m-%d')}.")
         try: await msg.bot.send_message(uid, f"🎉 You received <b>{days} days</b> of Premium!")
         except Exception: pass
@@ -360,7 +364,13 @@ async def step_prem_days(msg: types.Message, state: FSMContext):
         curr = user.get("premium_expiry", now) if user else now
         base = curr if isinstance(curr, datetime.datetime) and curr > now else now
         exp  = base + datetime.timedelta(days=days)
-        await users_col.update_one({"telegram_id": uid}, {"$set": {"is_premium": True, "premium_expiry": exp}}, upsert=True)
+        was_prem = bool(user and user.get("is_premium"))
+        upd = {"$set": {"is_premium": True, "premium_expiry": exp}}
+        if not was_prem:
+            upd["$unset"] = {"premium_limits": ""}
+        await users_col.update_one({"telegram_id": uid}, upd, upsert=True)
+        from database import unfreeze_user_accounts
+        await unfreeze_user_accounts(uid)
         await msg.answer(f"✅ Added {days} days -> new expiry {exp.strftime('%Y-%m-%d')}.")
         try: await msg.bot.send_message(uid, f"🎁 <b>{days} days</b> added to your Premium! Expires {exp.strftime('%Y-%m-%d')}.")
         except Exception: pass
@@ -498,13 +508,17 @@ async def step_broadcast(msg: types.Message, state: FSMContext):
 
 # ── Auto-Join Config ──────────────────────────────────────────────────────────
 
+def _fmt_aj(c: str) -> str:
+    return c if ("/" in c or c.startswith("@")) else f"@{c}"
+
+
 @router.callback_query(F.data == "adm_autojoin")
 async def cb_autojoin(call: types.CallbackQuery):
     if not is_admin(call.from_user.id): return
     await call.answer()
     from database import get_auto_join_channels
     chs = await get_auto_join_channels()
-    ch_list = ", ".join(f"@{c}" for c in chs) or "None"
+    ch_list = ", ".join(_fmt_aj(c) for c in chs) or "None"
     b = InlineKeyboardBuilder()
     b.row(
         InlineKeyboardButton(text="➕ Add Channels", callback_data="adm_aj_add"),
@@ -522,16 +536,30 @@ async def cb_autojoin(call: types.CallbackQuery):
 async def cb_aj_add(call: types.CallbackQuery, state: FSMContext):
     if not is_admin(call.from_user.id): return
     await call.answer(); await state.set_state(AdminStates.add_auto_join)
-    await call.message.answer("Send channel usernames (comma-separated, without @):")
+    await call.message.answer(
+        "Send the channels/groups free users' accounts must join — any format, "
+        "separated by commas / spaces / new lines:\n\n"
+        "<code>@channel</code>, <code>https://t.me/channel</code>, "
+        "<code>https://t.me/+AbCdEf...</code> (private invite), "
+        "<code>t.me/joinchat/AbCdEf...</code>, <code>tg://join?invite=AbCdEf...</code>")
 
 @router.message(AdminStates.add_auto_join)
 async def step_aj_add(msg: types.Message, state: FSMContext):
     from database import get_auto_join_channels
+    from utils.link_parser import extract_group_refs
     existing = await get_auto_join_channels()
-    new_chs  = [c.strip().lstrip("@") for c in msg.text.split(",") if c.strip()]
-    merged   = list(set(existing + new_chs))
+    refs     = extract_group_refs(msg.text or "")
+    good     = [r for r in refs if r.joinable]
+    bad      = [r for r in refs if not r.joinable]
+    if not good:
+        await msg.answer("❌ No valid channel/group found. Send @usernames or t.me / invite links.")
+        return
+    # usernames stay as plain names (backwards compatible), invites as full https://t.me/+HASH links
+    new_chs  = [r.value if r.kind == "username" else r.canonical for r in good]
+    merged   = list(dict.fromkeys(existing + new_chs))
     await set_setting("auto_join_channels", merged)
-    await msg.answer(f"✅ Updated: {', '.join('@'+c for c in merged)}", reply_markup=_back())
+    note = f"\n\n⚠️ Ignored: {', '.join(r.raw[:30] for r in bad[:5])}" if bad else ""
+    await msg.answer(f"✅ Updated: {', '.join(_fmt_aj(c) for c in merged)}{note}", reply_markup=_back())
     await state.clear()
 
 @router.callback_query(F.data == "adm_aj_clear")
@@ -774,6 +802,71 @@ async def cb_maint_toggle(call: types.CallbackQuery):
 
 # ── Premium Plans Management ───────────────────────────────────────────────────
 
+_PLAN_INT_KEYS  = ("stars", "inr", "usd", "days", "accounts", "campaigns", "max_groups",
+                   "max_messages", "min_delay", "autojoin_daily")
+_PLAN_BOOL_KEYS = ("auto_dm", "auto_reply", "forward_post")
+
+PLAN_TEMPLATE = (
+    "<code>name: Pro Plan</code>\n"
+    "<code>description: For serious advertisers</code>\n"
+    "<code>stars: 500</code>\n"
+    "<code>inr: 199</code>\n"
+    "<code>usd: 3</code>\n"
+    "<code>days: 30</code>\n"
+    "<code>accounts: 10</code>   (max linked accounts, 0 = unlimited)\n"
+    "<code>campaigns: 20</code>   (max campaigns, 0 = unlimited)\n"
+    "<code>max_groups: 0</code>   (max groups per campaign, 0 = unlimited)\n"
+    "<code>max_messages: 10</code>   (messages per multi-message campaign, 1-10)\n"
+    "<code>min_delay: 0</code>   (lowest allowed delay between groups, seconds)\n"
+    "<code>autojoin_daily: 0</code>   (auto-joins per day, 0 = unlimited)\n"
+    "<code>auto_dm: yes</code>   (Auto DM feature)\n"
+    "<code>auto_reply: yes</code>   (in-group auto-reply)\n"
+    "<code>forward_post: yes</code>   (forward-post campaigns)"
+)
+
+
+def _plan_line(p: dict) -> str:
+    z = lambda v: "∞" if not v else str(v)
+    yn = lambda v: "✅" if v else "❌"
+    return (
+        f"• <b>{p['name']}</b> — ⭐{p['stars']} / ₹{p.get('inr', 0)} / ${p.get('usd', 0)} · {p['days']}d\n"
+        f"   📱 {z(p.get('accounts'))} accounts · 📣 {z(p.get('campaigns'))} campaigns · "
+        f"👥 {z(p.get('max_groups'))} groups/camp · 🎲 {p.get('max_messages', 10)} msgs\n"
+        f"   ⏱ min delay {p.get('min_delay', 0)}s · 🤝 {z(p.get('autojoin_daily'))} joins/day · "
+        f"💬 DM {yn(p.get('auto_dm', True))} · ↩️ Reply {yn(p.get('auto_reply', True))} · "
+        f"🔗 Fwd {yn(p.get('forward_post', True))}\n"
+    )
+
+
+def _parse_plan_text(text: str) -> dict:
+    """key: value lines -> typed dict. Raises ValueError with a readable message."""
+    raw = {}
+    for line in (text or "").strip().splitlines():
+        if ":" in line:
+            k, v = line.split(":", 1)
+            raw[k.strip().lower()] = v.strip()
+    out = {}
+    if raw.get("name"):        out["name"] = raw["name"]
+    if "description" in raw:   out["description"] = raw["description"]
+    for k in _PLAN_INT_KEYS:
+        if k in raw and raw[k] != "":
+            try:
+                out[k] = int(float(raw[k]))
+            except ValueError:
+                raise ValueError(f"<b>{k}</b> must be a number (got “{raw[k]}”)")
+            if out[k] < 0:
+                raise ValueError(f"<b>{k}</b> can't be negative")
+    for k in _PLAN_BOOL_KEYS:
+        if k in raw:
+            v = raw[k].lower()
+            if v in ("yes", "y", "true", "on", "1", "enabled"):   out[k] = True
+            elif v in ("no", "n", "false", "off", "0", "disabled"): out[k] = False
+            else: raise ValueError(f"<b>{k}</b> must be yes or no")
+    if "max_messages" in out:
+        out["max_messages"] = max(1, min(10, out["max_messages"] or 10))
+    return out
+
+
 @router.callback_query(F.data == "adm_plans")
 async def cb_plans(call: types.CallbackQuery):
     if not is_admin(call.from_user.id): return
@@ -790,13 +883,7 @@ async def cb_plans(call: types.CallbackQuery):
         InlineKeyboardButton(text="🔙 Payment Config", callback_data="adm_payment"),
         InlineKeyboardButton(text="🏠 Main Menu",      callback_data="menu_main"),
     )
-    txt = "💎 <b>Premium Plans</b>\n\n"
-    for p in plans:
-        acc  = "∞" if p.get("accounts",  0) == 0 else str(p["accounts"])
-        camp = "∞" if p.get("campaigns", 0) == 0 else str(p["campaigns"])
-        txt += f"• <b>{p['name']}</b> - ⭐{p['stars']} / {p['days']}d | 📱{acc} | 📣{camp}\n"
-    if not plans:
-        txt += "No plans yet. Add one!"
+    txt = "💎 <b>Premium Plans</b>\n\n" + ("".join(_plan_line(p) + "\n" for p in plans) or "No plans yet. Add one!")
     try: await call.message.edit_text(txt, reply_markup=b.as_markup())
     except Exception: await call.message.answer(txt, reply_markup=b.as_markup())
 
@@ -806,56 +893,31 @@ async def cb_plan_add(call: types.CallbackQuery, state: FSMContext):
     await call.answer()
     await state.set_state(AdminStates.plan_add)
     await call.message.answer(
-        "➕ <b>Add New Premium Plan</b>\n\n"
-        "Send plan details (one per line):\n"
-        "<code>name: Basic Premium</code>\n"
-        "<code>description: Unlimited accounts & campaigns</code>\n"
-        "<code>stars: 500</code>\n"
-        "<code>inr: 199</code>\n"
-        "<code>usd: 3</code>\n"
-        "<code>days: 30</code>\n"
-        "<code>accounts: 0</code>  (0 = unlimited)\n"
-        "<code>campaigns: 0</code>  (0 = unlimited)"
-    )
+        "➕ <b>Add New Premium Plan</b>\n\nSend plan details (one per line). "
+        "Only <b>name</b> and <b>stars</b> are required — everything else has a default:\n\n"
+        + PLAN_TEMPLATE)
 
 @router.message(AdminStates.plan_add)
 async def step_plan_add(msg: types.Message, state: FSMContext):
     import uuid, re
-    lines = msg.text.strip().splitlines()
-    data  = {}
-    for line in lines:
-        if ":" in line:
-            k, v = line.split(":", 1)
-            data[k.strip().lower()] = v.strip()
-    if not data.get("name") or not data.get("stars"):
-        await msg.answer("❌ Must include at least <b>name</b> and <b>stars</b>."); return
+    from database import PLAN_DEFAULTS
     try:
-        plan = {
-            "id":          re.sub(r"[^a-z0-9_]", "_", data["name"].lower())[:20] + "_" + uuid.uuid4().hex[:4],
-            "name":        data["name"],
-            "description": data.get("description", ""),
-            "stars":       int(data["stars"]),
-            "inr":         int(data.get("inr", 0)),
-            "usd":         int(data.get("usd", 0)),
-            "days":        int(data.get("days", 30)),
-            "accounts":    int(data.get("accounts", 0)),
-            "campaigns":   int(data.get("campaigns", 0)),
-        }
-    except (ValueError, KeyError) as e:
-        await msg.answer(f"❌ Parse error: {e}"); return
+        data = _parse_plan_text(msg.text)
+    except ValueError as e:
+        await msg.answer(f"❌ {e}"); return
+    if not data.get("name") or data.get("stars") is None:
+        await msg.answer("❌ Must include at least <b>name</b> and <b>stars</b>."); return
+    plan = dict(PLAN_DEFAULTS)
+    plan.update({"description": "", "inr": 0, "usd": 0, "days": 30})
+    plan.update(data)
+    plan["id"] = re.sub(r"[^a-z0-9_]", "_", plan["name"].lower())[:20] + "_" + uuid.uuid4().hex[:4]
 
     plans = await get_premium_plans()
     if len(plans) == 1 and plans[0].get("id") == "basic" and plans[0].get("name") == "Basic Premium":
         plans = []
     plans.append(plan)
     await set_premium_plans(plans)
-    await msg.answer(
-        f"✅ Plan <b>{plan['name']}</b> added!\n"
-        f"⭐ {plan['stars']} Stars | {plan['days']} days | "
-        f"📱 {'∞' if plan['accounts'] == 0 else plan['accounts']} | "
-        f"📣 {'∞' if plan['campaigns'] == 0 else plan['campaigns']}",
-        reply_markup=_back("adm_plans", "🔙 Plans")
-    )
+    await msg.answer(f"✅ Plan added!\n\n{_plan_line(plan)}", reply_markup=_back("adm_plans", "🔙 Plans"))
     await state.clear()
 
 @router.callback_query(F.data.startswith("adm_plan_del_"))
@@ -879,14 +941,20 @@ async def cb_plan_edit(call: types.CallbackQuery, state: FSMContext):
     await call.answer()
     await state.set_state(AdminStates.plan_edit)
     await state.update_data(editing_plan_id=plan_id)
-    await call.message.answer(
-        f"✏️ <b>Edit Plan: {plan['name']}</b>\n\nSend updated values (same format). Current:\n"
-        f"<code>name: {plan['name']}\n"
-        f"stars: {plan['stars']}\n"
-        f"days: {plan['days']}\n"
-        f"accounts: {plan['accounts']}\n"
-        f"campaigns: {plan['campaigns']}</code>"
+    yn = lambda v: "yes" if v else "no"
+    cur = (
+        f"name: {plan['name']}\ndescription: {plan.get('description', '')}\n"
+        f"stars: {plan['stars']}\ninr: {plan.get('inr', 0)}\nusd: {plan.get('usd', 0)}\ndays: {plan['days']}\n"
+        f"accounts: {plan.get('accounts', 0)}\ncampaigns: {plan.get('campaigns', 0)}\n"
+        f"max_groups: {plan.get('max_groups', 0)}\nmax_messages: {plan.get('max_messages', 10)}\n"
+        f"min_delay: {plan.get('min_delay', 0)}\nautojoin_daily: {plan.get('autojoin_daily', 0)}\n"
+        f"auto_dm: {yn(plan.get('auto_dm', True))}\nauto_reply: {yn(plan.get('auto_reply', True))}\n"
+        f"forward_post: {yn(plan.get('forward_post', True))}"
     )
+    await call.message.answer(
+        f"✏️ <b>Edit Plan: {plan['name']}</b>\n\nSend only the lines you want to change "
+        f"(0 = unlimited for numeric limits). Current values:\n<code>{cur}</code>\n\n"
+        "<i>Changes apply to new purchases/grants; existing subscribers keep the limits they bought.</i>")
 
 @router.message(AdminStates.plan_edit)
 async def step_plan_edit(msg: types.Message, state: FSMContext):
@@ -896,26 +964,15 @@ async def step_plan_edit(msg: types.Message, state: FSMContext):
     idx     = next((i for i, p in enumerate(plans) if p["id"] == plan_id), None)
     if idx is None:
         await msg.answer("❌ Plan not found."); await state.clear(); return
-
-    lines = msg.text.strip().splitlines()
-    data  = {}
-    for line in lines:
-        if ":" in line:
-            k, v = line.split(":", 1)
-            data[k.strip().lower()] = v.strip()
-
-    plan = plans[idx]
-    if data.get("name"):        plan["name"]        = data["name"]
-    if data.get("description"): plan["description"] = data["description"]
-    if data.get("stars"):       plan["stars"]       = int(data["stars"])
-    if data.get("inr"):         plan["inr"]         = int(data["inr"])
-    if data.get("usd"):         plan["usd"]         = int(data["usd"])
-    if data.get("days"):        plan["days"]        = int(data["days"])
-    if "accounts"  in data:     plan["accounts"]    = int(data["accounts"])
-    if "campaigns" in data:     plan["campaigns"]   = int(data["campaigns"])
-    plans[idx] = plan
+    try:
+        changes = _parse_plan_text(msg.text)
+    except ValueError as e:
+        await msg.answer(f"❌ {e}"); return
+    if not changes:
+        await msg.answer("❌ Nothing to update — send lines like <code>accounts: 5</code>"); return
+    plans[idx].update(changes)
     await set_premium_plans(plans)
-    await msg.answer(f"✅ Plan <b>{plan['name']}</b> updated!", reply_markup=_back("adm_plans", "🔙 Plans"))
+    await msg.answer(f"✅ Plan updated!\n\n{_plan_line(plans[idx])}", reply_markup=_back("adm_plans", "🔙 Plans"))
     await state.clear()
 
 # ── Limits Config ─────────────────────────────────────────────────────────────
@@ -987,12 +1044,14 @@ async def step_limit(msg: types.Message, state: FSMContext):
 @router.callback_query(F.data == "adm_settings")
 async def cb_settings(call: types.CallbackQuery):
     if not is_admin(call.from_user.id): return
-    await call.answer()
+    try: await call.answer()          # may already be answered (called again after the premium toggle)
+    except Exception: pass
     bot_u      = await get_setting("bot_username", "")
     contact    = await get_setting("admin_contact_username", "")
     wm_bot     = await get_setting("watermark_bot_username", "")
     wm_updates = await get_setting("watermark_updates_channel", "")
-    is_premium = str(await get_setting("bot_is_premium", "false")).lower() in ("1", "true", "yes")
+    from utils.premium_emoji import is_bot_premium
+    is_premium = await is_bot_premium()          # effective state (admin toggle, else BOT_IS_PREMIUM env)
     prem_lbl   = "💎 Premium: ON  ✅" if is_premium else "💎 Premium: OFF ❌"
     b = InlineKeyboardBuilder()
     b.row(
@@ -1025,7 +1084,7 @@ async def cb_settings(call: types.CallbackQuery):
         f"<b>Watermark</b> (added to account bio during campaigns):\n"
         f"🔖 Bot tag: @{wm_bot or 'not set'}\n"
         f"📢 Updates channel: @{wm_updates or 'not set'}\n\n"
-        f"<b>Premium Emoji:</b> {'Active — custom emoji tags will render' if is_premium else 'Inactive — emoji tags auto-stripped to Unicode fallbacks'}"
+        f"<b>Premium Emoji:</b> {'Active — custom emoji render (needs the bot OWNER to have Telegram Premium)' if is_premium else 'Inactive — normal emoji are used everywhere'}"
     )
     try: await call.message.edit_text(txt, reply_markup=b.as_markup())
     except Exception: await call.message.answer(txt, reply_markup=b.as_markup())
@@ -1035,8 +1094,8 @@ async def cb_settings(call: types.CallbackQuery):
 async def cb_toggle_premium(call: types.CallbackQuery):
     """Bug 4 fix: Admin can toggle bot premium status to control emoji rendering."""
     if not is_admin(call.from_user.id): return
-    await call.answer()
-    current = str(await get_setting("bot_is_premium", "false")).lower() in ("1", "true", "yes")
+    from utils.premium_emoji import is_bot_premium
+    current = await is_bot_premium()             # effective state, so the first tap really flips it
     new_val = not current
     await set_setting("bot_is_premium", "true" if new_val else "false")
     # Invalidate cache so next message renders correctly immediately
@@ -1110,10 +1169,10 @@ async def cb_syslogs(call: types.CallbackQuery):
     if not is_admin(call.from_user.id): return
     await call.answer()
     try:
-        with open("bot.log", "r", encoding="utf-8") as f:
-            lines = f.readlines()
-        last = "".join(lines[-35:])
-        await call.message.answer(f"<pre>{last[-3900:]}</pre>", reply_markup=_back())
+        from services.log_maintenance import tail_file
+        import html as _h
+        last = tail_file("bot.log", 6000)                 # reads only the end of the file
+        await call.message.answer(f"<pre>{_h.escape(last[-3800:])}</pre>", reply_markup=_back())
     except Exception as e:
         await call.message.answer(f"⚠️ {e}", reply_markup=_back())
 
@@ -1480,32 +1539,6 @@ async def cb_db_status(call: types.CallbackQuery):
     b.row(InlineKeyboardButton(text="🔙 Admin Panel", callback_data="adm_back"))
     try: await call.message.edit_text("\n".join(lines), reply_markup=b.as_markup())
     except Exception: await call.message.answer("\n".join(lines), reply_markup=b.as_markup())
-
-# ── Plan Description Editing ──────────────────────────────────────────────────
-
-@router.callback_query(F.data.startswith("adm_plan_edit_"))
-async def cb_plan_edit_extended(call: types.CallbackQuery, state: FSMContext):
-    if not is_admin(call.from_user.id): return
-    plan_id = call.data.replace("adm_plan_edit_", "")
-    plans   = await get_premium_plans()
-    plan    = next((p for p in plans if p["id"] == plan_id), None)
-    if not plan:
-        await call.answer("Not found"); return
-    await call.answer()
-    await state.set_state(AdminStates.plan_edit)
-    await state.update_data(editing_plan_id=plan_id)
-    await call.message.answer(
-        f"Edit Plan: {plan['name']}\n\n"
-        f"Send updated values (any line you want to change):\n"
-        f"<code>name: {plan['name']}\n"
-        f"description: {plan.get('description','')}\n"
-        f"stars: {plan['stars']}\n"
-        f"inr: {plan.get('inr',0)}\n"
-        f"usd: {plan.get('usd',0)}\n"
-        f"days: {plan['days']}\n"
-        f"accounts: {plan['accounts']}\n"
-        f"campaigns: {plan['campaigns']}</code>"
-    )
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # ITEM 10 — Ban / Unban Users
@@ -2162,24 +2195,17 @@ async def step_bulk_join_link(msg: types.Message, state: FSMContext):
     link = msg.text.strip()
     await state.clear()
 
-    # Item 20 FIX: handle t.me/+HASH, t.me/joinchat/HASH, and @username / t.me/username
-    private_match = re.search(r't\.me/\+([A-Za-z0-9_-]+)', link) or re.search(r't\.me/joinchat/([A-Za-z0-9_-]+)', link)
-    public_match  = (
-        re.search(r'@([A-Za-z0-9_]{3,})', link)
-        or re.search(r't\.me/(?!joinchat|\+)([A-Za-z0-9_]{3,})', link)
-    )
-
-    if private_match:
-        entity  = private_match.group(1)
-        display = f"private link (+{private_match.group(1)[:8]}...)"
-        is_private = True
-    elif public_match:
-        entity  = public_match.group(1).lstrip("@")
-        display = f"@{entity}"
-        is_private = False
-    else:
-        await msg.answer("❌ Invalid link. Send a t.me link or @username.", reply_markup=_back())
+    # Multi-format parsing (@user, t.me/user, t.me/+HASH, joinchat/HASH, tg://join?invite=HASH ...)
+    from utils.link_parser import parse_group_ref
+    ref = parse_group_ref(link)
+    if not ref.joinable:
+        await msg.answer(
+            "❌ Invalid link. Send a @username, a t.me link or a private invite link.",
+            reply_markup=_back())
         return
+    entity     = ref.value
+    is_private = ref.kind == "invite"
+    display    = f"private link (+{entity[:8]}...)" if is_private else f"@{entity}"
 
     accounts = await accounts_col.find({}).to_list(500)
     if not accounts:
@@ -2228,22 +2254,17 @@ async def step_bulk_join_link(msg: types.Message, state: FSMContext):
             await client.connect()
             if not await client.is_user_authorized():
                 results["failed"].append(f"{label} (unauthorized)")
-            elif is_private:
-                try:
-                    await client(ImportChatInviteRequest(entity))
-                    results["joined"].append(label)
-                except UserAlreadyParticipantError:
-                    results["already"].append(label)
-                except Exception as e:
-                    results["failed"].append(f"{label} ({_short_err(e)})")
             else:
-                try:
-                    await client(JoinChannelRequest(entity))
+                from services.join_service import join_one
+                status, detail = await join_one(client, ref)
+                if status == "joined":
                     results["joined"].append(label)
-                except UserAlreadyParticipantError:
+                elif status == "requested":
+                    results["joined"].append(f"{label} (join request sent)")
+                elif status == "already":
                     results["already"].append(label)
-                except Exception as e:
-                    results["failed"].append(f"{label} ({_short_err(e)})")
+                else:
+                    results["failed"].append(f"{label} ({detail})")
         except FloodWaitError as e:
             results["failed"].append(f"{label} (flood {e.seconds}s)")
         except Exception as e:
@@ -2494,20 +2515,17 @@ async def cb_give_plan(call: types.CallbackQuery, state: FSMContext):
     from bson import ObjectId
     import datetime
 
-    plan_id  = call.data.split(":")[1]
+    from database import apply_plan_to_user, get_premium_plans as _gpp
+    plan_id  = call.data.split(":", 1)[1]
     data     = await state.get_data()
     uid      = data.get("target_uid")
-    plan     = await db.premium_plans.find_one({"_id": ObjectId(plan_id)})
+    plan     = next((p for p in await _gpp() if p["id"] == plan_id), None)
     if not plan or not uid:
         await call.message.answer("⚠️ Plan or user not found."); await state.clear(); return
 
-    days   = int(plan.get("duration_days", 30))
+    days   = int(plan.get("days", 30))
     expiry = datetime.datetime.utcnow() + datetime.timedelta(days=days)
-    await users_col.update_one(
-        {"telegram_id": uid},
-        {"$set": {"is_premium": True, "premium_plan": plan["name"], "premium_expiry": expiry}},
-        upsert=True
-    )
+    await apply_plan_to_user(uid, plan, expiry)
     await call.message.answer(
         f"✅ <b>Premium granted!</b>\n\n"
         f"👤 User: <code>{uid}</code>\n"
@@ -2539,31 +2557,37 @@ async def cb_give_premium_custom(call: types.CallbackQuery, state: FSMContext):
 
 @router.message(AdminStates.give_premium_custom)
 async def step_give_premium_custom(msg: types.Message, state: FSMContext):
-    parts = msg.text.strip().split()
-    if len(parts) < 2:
-        await msg.answer("⚠️ Format: <code>plan_name duration_days</code>"); return
+    """
+    Format:  <plan name> <days> [key=value ...]
+    e.g.     VIP 90 accounts=20 campaigns=10 max_groups=500 auto_dm=no
+    """
+    from database import PLAN_DEFAULTS, apply_plan_to_user
+    tokens = (msg.text or "").strip().split()
+    kv     = [t for t in tokens if "=" in t]
+    words  = [t for t in tokens if "=" not in t]
+    if len(words) < 2:
+        await msg.answer("⚠️ Format: <code>plan_name duration_days [accounts=N campaigns=N ...]</code>"); return
     try:
-        plan_name = " ".join(parts[:-1])
-        days      = int(parts[-1])
+        plan_name = " ".join(words[:-1])
+        days      = int(words[-1])
     except ValueError:
-        await msg.answer("⚠️ Last value must be number of days."); return
+        await msg.answer("⚠️ The last plain word must be the number of days."); return
+    try:
+        extra = _parse_plan_text("\n".join(t.replace("=", ":", 1) for t in kv))
+    except ValueError as e:
+        await msg.answer(f"❌ {e}"); return
     data = await state.get_data()
     uid  = data.get("target_uid")
     if not uid:
         await msg.answer("⚠️ No user selected. Start over."); await state.clear(); return
-    import datetime
-    from database import users_col
+    plan = dict(PLAN_DEFAULTS); plan.update(extra); plan["name"] = plan_name
     expiry = datetime.datetime.utcnow() + datetime.timedelta(days=days)
-    await users_col.update_one(
-        {"telegram_id": uid},
-        {"$set": {"is_premium": True, "premium_plan": plan_name, "premium_expiry": expiry}},
-        upsert=True
-    )
+    await apply_plan_to_user(uid, plan, expiry, plan_name)
     await msg.answer(
         f"✅ <b>Custom premium granted!</b>\n\n"
         f"👤 User: <code>{uid}</code>\n"
         f"📦 Plan: <b>{plan_name}</b> ({days} days)\n"
-        f"⏳ Expires: <code>{expiry.strftime('%Y-%m-%d')}</code>",
+        f"⏳ Expires: <code>{expiry.strftime('%Y-%m-%d')}</code>\n\n" + _plan_line(dict(plan, stars=0, days=days)),
         reply_markup=_back("adm_premium", "🔙 Premium")
     )
     try:
@@ -2585,6 +2609,8 @@ async def cb_gp_custom_days(call: types.CallbackQuery, state: FSMContext):
     await call.message.answer(
         "✏️ <b>Create Custom Plan</b>\n\n"
         "Send plan name and duration:\n"
-        "<code>Plan Name days</code>\n\n"
-        "Example: <code>VIP 90</code> or <code>Lifetime 36500</code>"
+        "<code>Plan Name days [key=value ...]</code>\n\n"
+        "Examples:\n<code>VIP 90</code>\n<code>Agency 30 accounts=50 campaigns=100 max_groups=2000 auto_dm=no</code>\n\n"
+        "Variables: accounts, campaigns, max_groups, max_messages, min_delay, autojoin_daily, "
+        "auto_dm, auto_reply, forward_post"
     )

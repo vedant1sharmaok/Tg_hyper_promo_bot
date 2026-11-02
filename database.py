@@ -34,6 +34,8 @@ referrals_col     = db.referrals
 sos_col           = db.sos_messages        # Item 5
 resellers_col     = db.resellers           # Items 12/13
 withdrawals_col   = db.withdrawals         # Item 13
+autodm_col        = db.autodm_settings     # per-user Auto-DM settings
+autodm_seen_col   = db.autodm_seen         # chats already answered by Auto-DM
 
 def get_db(index: int = 0):
     return _dbs[index] if 0 <= index < len(_dbs) else _dbs[0]
@@ -53,7 +55,7 @@ async def ping_all_dbs() -> list[dict]:
         except Exception as e: results.append({"index": i, "label": label, "status": f"FAIL: {e}"})
     return results
 
-# Ã¢ÂÂÃ¢ÂÂ Settings Ã¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂ
+# ── Settings ────────────────────────────────────────────────────
 
 async def get_setting(key: str, default=None):
     doc = await settings_col.find_one({"key": key})
@@ -101,18 +103,34 @@ async def get_auto_join_channels():
 async def get_bot_username():
     return await get_setting("bot_username", "mypromobot")
 
+# ── Plan variables ────────────────────────────────────────────────────────────
+# 0 = unlimited for every numeric limit.  Booleans are real bools.
+PLAN_DEFAULTS = {
+    "accounts":       0,      # max linked Telegram accounts
+    "campaigns":      0,      # max campaigns
+    "max_groups":     0,      # max target groups per campaign
+    "max_messages":   10,     # max messages in a multi-message campaign (hard cap 10)
+    "min_delay":      0,      # minimum seconds allowed between groups (0 = no floor)
+    "autojoin_daily": 0,      # max auto-joins per day (all accounts together)
+    "auto_dm":        True,   # Auto-DM feature
+    "auto_reply":     True,   # in-group auto-reply to replies on campaign posts
+    "forward_post":   True,   # forward-post campaigns
+}
+MULTI_MESSAGE_HARD_CAP = 10
+
 async def get_premium_plans() -> list:
     plans = await get_setting("premium_plans", [])
     if not plans:
-        return [{"id": "basic", "name": "Basic Premium",
-                 "description": "Unlimited accounts & campaigns.", "stars": 500,
-                 "inr": 199, "usd": 3, "days": 30, "accounts": 0, "campaigns": 0}]
-    return plans
+        return [dict(PLAN_DEFAULTS, id="basic", name="Basic Premium",
+                     description="Unlimited accounts & campaigns.", stars=500,
+                     inr=199, usd=3, days=30, accounts=0, campaigns=0)]
+    # older plans saved before the extra variables existed get safe defaults
+    return [dict(PLAN_DEFAULTS, **p) for p in plans]
 
 async def set_premium_plans(plans: list):
     await set_setting("premium_plans", plans)
 
-# Ã¢ÂÂÃ¢ÂÂ Referral Ã¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂ
+# ── Referral ────────────────────────────────────────────────────
 
 async def get_referral_settings() -> dict:
     return {
@@ -133,7 +151,7 @@ async def get_user_referral(uid: int) -> dict:
 async def add_referral_points(uid: int, points: int):
     await referrals_col.update_one({"uid": uid}, {"$inc": {"points": points}}, upsert=True)
 
-# Ã¢ÂÂÃ¢ÂÂ Item 2: Monthly free usage tracking Ã¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂ
+# ── Item 2: Monthly free usage tracking ─────────────────────────
 
 async def get_free_tier_settings() -> dict:
     return {
@@ -149,7 +167,7 @@ async def get_user_free_usage(uid: int) -> dict:
     month_key = f"{now.year}-{now.month:02d}"
     stored_month = doc.get("free_usage_month") if doc else None
     if stored_month != month_key:
-        # New month Ã¢ÂÂ reset
+        # New month: reset the counter
         await users_col.update_one(
             {"telegram_id": uid},
             {"$set": {"free_seconds_used": 0, "free_usage_month": month_key}},
@@ -168,7 +186,7 @@ async def add_free_usage_seconds(uid: int, seconds: int):
         upsert=True
     )
 
-# Ã¢ÂÂÃ¢ÂÂ Item 5: SOS messaging Ã¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂ
+# ── Item 5: SOS messaging ───────────────────────────────────────
 
 async def create_sos_message(from_uid: int, from_username: str, text: str, bot_msg_id: int) -> str:
     """Store SOS message. Returns inserted id string."""
@@ -184,7 +202,7 @@ async def create_sos_message(from_uid: int, from_username: str, text: str, bot_m
     res = await sos_col.insert_one(doc)
     return str(res.inserted_id)
 
-# Ã¢ÂÂÃ¢ÂÂ Item 12/13: Reseller helpers Ã¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂ
+# ── Item 12/13: Reseller helpers ────────────────────────────────
 
 async def get_reseller(uid: int) -> dict | None:
     return await resellers_col.find_one({"uid": uid})
@@ -202,7 +220,7 @@ async def add_reseller_earnings(uid: int, amount: float, method: str):
         upsert=True
     )
 
-# Ã¢ÂÂÃ¢ÂÂ Multi-DB cleanup helpers Ã¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂÃ¢ÂÂ
+# ── Multi-DB cleanup helpers ────────────────────────────────────
 
 async def delete_campaign_all_dbs(campaign_id: str):
     from bson import ObjectId
@@ -249,3 +267,180 @@ async def upsert_account_all_dbs(doc: dict):
                 {"$set": doc}, upsert=True
             )
         except Exception as e: logger.warning(f"upsert_account_all_dbs error: {e}")
+
+
+# ═════════════════════════════════════════════════════════════════════════════
+# Per-user limits (single source of truth)
+# ═════════════════════════════════════════════════════════════════════════════
+
+def _lim(v):
+    """0 / None / negative  ->  None (unlimited)."""
+    try:
+        v = int(v)
+    except (TypeError, ValueError):
+        return None
+    return v if v > 0 else None
+
+
+async def get_user_limits(uid: int, user: dict | None = None) -> dict:
+    """
+    Effective limits for a user.  ``None`` means unlimited.
+
+    Priority:  owner/admin  >  premium (plan snapshot stored on the user)
+               >  premium (global premium limits)  >  free tier settings.
+    """
+    from config import ADMINS
+    if user is None:
+        user = await users_col.find_one({"telegram_id": uid})
+
+    if uid in ADMINS:
+        return {
+            "tier": "owner", "accounts": None, "campaigns": None, "max_groups": None,
+            "max_messages": MULTI_MESSAGE_HARD_CAP, "min_delay": 0, "autojoin_daily": None,
+            "auto_dm": True, "auto_reply": True, "forward_post": True,
+        }
+
+    if user and user.get("is_premium"):
+        glob = await get_premium_limits()
+        snap = dict(user.get("premium_limits") or {})
+        # legacy single-value overrides written by older payment code
+        if "accounts" not in snap and user.get("premium_account_limit_override"):
+            snap["accounts"] = user["premium_account_limit_override"]
+        if "campaigns" not in snap and user.get("premium_campaign_limit_override"):
+            snap["campaigns"] = user["premium_campaign_limit_override"]
+        acc  = snap.get("accounts",  glob["accounts"])
+        camp = snap.get("campaigns", glob["campaigns"])
+        mm   = snap.get("max_messages", PLAN_DEFAULTS["max_messages"])
+        return {
+            "tier": "premium",
+            "accounts":       _lim(acc),
+            "campaigns":      _lim(camp),
+            "max_groups":     _lim(snap.get("max_groups", 0)),
+            "max_messages":   min(MULTI_MESSAGE_HARD_CAP, _lim(mm) or MULTI_MESSAGE_HARD_CAP),
+            "min_delay":      int(snap.get("min_delay", 0) or 0),
+            "autojoin_daily": _lim(snap.get("autojoin_daily", 0)),
+            "auto_dm":        bool(snap.get("auto_dm",       PLAN_DEFAULTS["auto_dm"])),
+            "auto_reply":     bool(snap.get("auto_reply",    PLAN_DEFAULTS["auto_reply"])),
+            "forward_post":   bool(snap.get("forward_post",  PLAN_DEFAULTS["forward_post"])),
+        }
+
+    free = await get_free_limits()
+    return {
+        "tier": "free",
+        "accounts":       _lim(free["accounts"]),
+        "campaigns":      _lim(free["campaigns"]),
+        "max_groups":     _lim(await get_setting("free_max_groups", 0)),
+        "max_messages":   min(MULTI_MESSAGE_HARD_CAP,
+                              _lim(await get_setting("free_max_messages", MULTI_MESSAGE_HARD_CAP))
+                              or MULTI_MESSAGE_HARD_CAP),
+        "min_delay":      int(await get_setting("free_min_delay", 0) or 0),
+        "autojoin_daily": _lim(await get_setting("free_autojoin_daily", 0)),
+        "auto_dm":        bool(await get_setting("free_auto_dm", True)),
+        "auto_reply":     False,      # premium feature (unchanged behaviour)
+        "forward_post":   bool(await get_setting("free_forward_post", True)),
+    }
+
+
+def fmt_limit(v) -> str:
+    return "∞" if v is None else str(v)
+
+
+def plan_to_limits(plan: dict) -> dict:
+    """Snapshot of the plan variables that get stored on the user at purchase/grant time."""
+    out = {}
+    for k, default in PLAN_DEFAULTS.items():
+        v = plan.get(k, default)
+        out[k] = bool(v) if isinstance(default, bool) else int(v or 0)
+    return out
+
+
+async def apply_plan_to_user(uid: int, plan: dict, expiry, plan_name: str | None = None):
+    """Grant premium with the plan's variables.  Re-activates accounts frozen on expiry."""
+    await users_col.update_one(
+        {"telegram_id": uid},
+        {"$set": {
+            "is_premium": True,
+            "premium_expiry": expiry,
+            "premium_plan": plan_name or plan.get("name", "Premium"),
+            "premium_limits": plan_to_limits(plan),
+            "premium_since": datetime_utcnow(),
+        }, "$unset": {"premium_account_limit_override": "", "premium_campaign_limit_override": ""}},
+        upsert=True,
+    )
+    await unfreeze_user_accounts(uid)
+
+
+def datetime_utcnow():
+    import datetime
+    return datetime.datetime.utcnow()
+
+
+# ── Auto-join daily quota ─────────────────────────────────────────────────────
+
+async def consume_autojoin_quota(uid: int, wanted: int, limit: int | None) -> tuple[int, int]:
+    """
+    Reserve up to ``wanted`` joins for today.  Returns (granted, used_today_before).
+    ``limit`` None => unlimited.
+    """
+    import datetime
+    today = datetime.datetime.utcnow().strftime("%Y-%m-%d")
+    doc = await users_col.find_one({"telegram_id": uid}, {"autojoin_day": 1, "autojoin_count": 1}) or {}
+    used = doc.get("autojoin_count", 0) if doc.get("autojoin_day") == today else 0
+    if limit is None:
+        granted = wanted
+    else:
+        granted = max(0, min(wanted, limit - used))
+    if granted:
+        await users_col.update_one(
+            {"telegram_id": uid},
+            {"$set": {"autojoin_day": today, "autojoin_count": used + granted}},
+            upsert=True,
+        )
+    return granted, used
+
+
+# ── Account health ────────────────────────────────────────────────────────────
+
+async def set_account_active(owner_id: int, phone: str, active: bool, reason: str | None = None):
+    upd = {"active": active}
+    if not active:
+        if reason is not None:
+            upd["inactive_reason"] = reason
+    else:
+        upd["inactive_reason"] = ""          # a healthy account never keeps a stale reason
+    await accounts_col.update_one({"owner_id": owner_id, "phone": phone}, {"$set": upd})
+
+
+def account_is_usable(acc: dict) -> bool:
+    """Active and not frozen by a plan downgrade. (Missing flags count as usable.)"""
+    return acc.get("active", True) is not False and not acc.get("frozen")
+
+
+def pick_usable_accounts(accounts: list[dict]) -> list[dict]:
+    """Usable accounts first (original order kept), then the rest — never drops any."""
+    good = [a for a in accounts if account_is_usable(a)]
+    rest = [a for a in accounts if not account_is_usable(a) and not a.get("frozen")]
+    return good + rest
+
+
+async def unfreeze_user_accounts(uid: int):
+    """Re-enable accounts that were frozen when a plan expired (call on every premium grant)."""
+    await accounts_col.update_many(
+        {"owner_id": uid, "frozen": True},
+        {"$set": {"active": True, "inactive_reason": ""}, "$unset": {"frozen": ""}},
+    )
+
+
+# ── Auto-DM settings ──────────────────────────────────────────────────────────
+
+async def get_autodm(uid: int) -> dict:
+    doc = await autodm_col.find_one({"owner_id": uid})
+    if not doc:
+        doc = {"owner_id": uid, "enabled": False, "message": "", "accounts": [],
+               "replies_total": 0}
+    return doc
+
+
+async def save_autodm(uid: int, **fields):
+    fields["updated_at"] = datetime_utcnow()
+    await autodm_col.update_one({"owner_id": uid}, {"$set": fields}, upsert=True)

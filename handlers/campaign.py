@@ -1,4 +1,5 @@
 import asyncio
+import functools
 import logging
 import os
 import re
@@ -13,7 +14,11 @@ from bson import ObjectId
 from database import users_col, get_free_limits, get_premium_limits, get_setting
 from services.campaigns import (
     save_campaign, get_user_campaigns, delete_campaign, count_user_campaigns,
+    campaign_name_exists, recent_duplicate_campaign,
 )
+from database import get_user_limits
+from utils.link_parser import normalize_group_list, parse_post_link, group_key
+from utils import wizard_guard
 from services.accounts import get_user_accounts
 from handlers.message import schedule_campaign
 from campaign_tasks import task_registry
@@ -151,14 +156,49 @@ async def safe_answer(call, text="", alert=False):
     except Exception: pass
 
 async def _get_campaign_limit(uid):
-    user = await users_col.find_one({"telegram_id": uid})
-    if uid in ADMINS:
-        return 999
-    if user and user.get("is_premium"):
-        prem = await get_premium_limits()
-        return 999 if prem["campaigns"] == 0 else prem["campaigns"]
-    lims = await get_free_limits()
-    return lims["campaigns"]
+    """Campaign slots for the user (plan-aware). Unlimited -> 999."""
+    limits = await get_user_limits(uid)
+    return 999 if limits["campaigns"] is None else limits["campaigns"]
+
+def _slots(limit: int) -> str:
+    """999 is the internal stand-in for 'unlimited' — show it as ∞."""
+    return "∞" if limit >= 999 else str(limit)
+
+async def _check_name(msg, state, raw_name: str, uid: int) -> str | None:
+    """Validate a campaign name. Returns the clean name or None (and tells the user why)."""
+    name = (raw_name or "").strip()
+    if not name:
+        await msg.answer("⚠️ Name can't be empty."); return None
+    if len(name) > 60:
+        await msg.answer("⚠️ Name is too long (max 60 characters)."); return None
+    if name.startswith("/"):
+        await msg.answer("⚠️ A name can't start with “/” (that looks like a command). "
+                         "Enter a campaign name, or send /cancel to stop."); return None
+    if await campaign_name_exists(uid, name):
+        await msg.answer(f"⚠️ You already have a campaign named <b>{name}</b>.\nChoose a different name:")
+        return None
+    return name
+
+async def _check_delay(msg, uid: int, value: int) -> bool:
+    limits = await get_user_limits(uid)
+    floor = limits.get("min_delay") or 0
+    if value < floor:
+        await msg.answer(f"⚠️ Your plan requires at least <b>{floor}s</b> between groups. Enter {floor} or more:")
+        return False
+    return True
+
+@router.message(Command("cancel"))
+async def cancel_wizard(msg: types.Message, state: FSMContext):
+    cur = await state.get_state()
+    if wizard_guard.is_wizard_state(cur):
+        await state.clear()
+        wizard_guard.reset_user(msg.from_user.id)
+        await msg.answer("❌ Campaign creation cancelled. Nothing was saved.")
+    elif cur:
+        await state.clear()
+        await msg.answer("❌ Cancelled.")
+    else:
+        await msg.answer("Nothing to cancel.")
 
 # ── /new_campaign ─────────────────────────────────────────────────────────────
 
@@ -179,7 +219,7 @@ async def new_campaign_cmd(msg: types.Message, state: FSMContext, uid_override: 
     limit = await _get_campaign_limit(uid)
     if count >= limit:
         return await msg.answer(
-            f"❌ <b>Campaign limit reached ({count}/{limit})!</b>\n\nUpgrade to Premium."
+            f"❌ <b>Campaign limit reached ({count}/{_slots(limit)})!</b>\n\nUpgrade to Premium."
         )
     await state.update_data(_uid=uid)
     await state.set_state(CampaignWizard.name)
@@ -187,7 +227,10 @@ async def new_campaign_cmd(msg: types.Message, state: FSMContext, uid_override: 
 
 @router.message(CampaignWizard.name)
 async def step_name(msg: types.Message, state: FSMContext):
-    await state.update_data(name=msg.text.strip())
+    data = await state.get_data()
+    name = await _check_name(msg, state, msg.text, data.get("_uid") or msg.from_user.id)
+    if not name: return
+    await state.update_data(name=name)
     await state.set_state(CampaignWizard.text)
     await msg.answer("Step 2 — Enter the <b>message text</b>:\n(HTML: <b>bold</b>, <i>italic</i>, <code>code</code>)")
 
@@ -340,10 +383,11 @@ async def cb_group_type(call: types.CallbackQuery, state: FSMContext):
 @router.message(CampaignWizard.groups)
 async def step_groups(msg: types.Message, state: FSMContext):
     # Manual group entry (gtype == custom OR fallback)
-    raw    = msg.text.replace("\n", ",")
-    groups = [g.strip().lstrip("@") for g in raw.split(",") if g.strip()]
+    groups, rejected = normalize_group_list(msg.text)
     if not groups:
-        await msg.answer("⚠️ Enter at least one group."); return
+        await msg.answer("⚠️ No valid group found. Send @usernames, t.me links or invite links."); return
+    if rejected:
+        await msg.answer("⚠️ Ignored (not valid): " + ", ".join(f"<code>{r[:30]}</code>" for r in rejected[:5]))
     data     = await state.get_data()
     uid      = data.get("_uid") or msg.from_user.id
     accounts = await get_user_accounts(uid)
@@ -381,18 +425,14 @@ async def cb_exclude_skip(call: types.CallbackQuery, state: FSMContext):
 
 @router.message(CampaignWizard.exclude_groups)
 async def step_exclude_groups(msg: types.Message, state: FSMContext):
-    raw      = msg.text.replace("\n", ",")
-    excludes = set(
-        g.strip().lstrip("@").replace("https://t.me/", "").replace("http://t.me/", "")
-        for g in raw.split(",") if g.strip()
-    )
+    excl_list, _bad = normalize_group_list(msg.text)
+    excludes = {group_key(g) for g in excl_list}
     data   = await state.get_data()
     groups = data.get("groups", [])
-    # Filter out excluded groups (match by username portion)
-    filtered = [
-        g for g in groups
-        if g.lstrip("@").replace("https://t.me/", "") not in excludes
-    ]
+    filtered = [g for g in groups if group_key(g) not in excludes]
+    per_ag = data.get("per_account_groups", {})
+    await state.update_data(per_account_groups={
+        p: [g for g in gs if group_key(g) not in excludes] for p, gs in per_ag.items()})
     removed = len(groups) - len(filtered)
     await state.update_data(groups=filtered)
     await msg.answer(f"✅ {removed} group(s) excluded. {len(filtered)} remaining.")
@@ -444,15 +484,21 @@ async def acc_confirm(call: types.CallbackQuery, state: FSMContext):
 
 @router.message(CampaignWizard.delay_groups)
 async def step_delay_groups(msg: types.Message, state: FSMContext):
-    try: await state.update_data(delay_groups=int(msg.text))
+    try: val = int(msg.text)
     except ValueError: await msg.answer("⚠️ Enter a number:"); return
+    if val < 0: await msg.answer("⚠️ Enter 0 or more:"); return
+    data = await state.get_data()
+    if not await _check_delay(msg, data.get("_uid") or msg.from_user.id, val): return
+    await state.update_data(delay_groups=val)
     await state.set_state(CampaignWizard.delay_messages)
     await msg.answer("Step 8 — Delay between messages per group (seconds):")
 
 @router.message(CampaignWizard.delay_messages)
 async def step_delay_messages(msg: types.Message, state: FSMContext):
-    try: await state.update_data(delay_messages=int(msg.text))
+    try: val = int(msg.text)
     except ValueError: await msg.answer("⚠️ Enter a number:"); return
+    if val < 0: await msg.answer("⚠️ Enter 0 or more:"); return
+    await state.update_data(delay_messages=val)
     await state.set_state(CampaignWizard.repeat_interval)
     await msg.answer(
         "Step 9 — <b>Repeat interval</b> (seconds):\n"
@@ -470,10 +516,9 @@ async def step_repeat_interval(msg: types.Message, state: FSMContext):
     data = await state.get_data()
     uid  = data.get("_uid") or msg.from_user.id
     # Issue 5: auto-reply is a premium-only feature
-    user = await users_col.find_one({"telegram_id": uid})
-    is_premium = bool(user and user.get("is_premium")) or uid in ADMINS
+    is_premium = (await get_user_limits(uid))["auto_reply"]
     if not is_premium:
-        # Skip auto-reply step for free users
+        # Skip auto-reply step when the plan doesn't include it
         await state.update_data(auto_reply_message="", auto_reply_enabled=False)
         await _finish_campaign(msg, state)
         return
@@ -500,9 +545,64 @@ async def step_auto_reply(msg: types.Message, state: FSMContext):
     await msg.answer("✅ Auto-reply message saved!")
     await _finish_campaign(msg, state)
 
+def finish_safe(fn):
+    """
+    Wrap a wizard's final step. If saving blows up, the user is told and the double-submit
+    flag is cleared — otherwise `_finishing` would stay set and every later tap on the last
+    step would be ignored silently until the 5-minute timeout.
+    """
+    @functools.wraps(fn)
+    async def wrapper(msg, state: FSMContext, *a, **kw):
+        try:
+            return await fn(msg, state, *a, **kw)
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            logger.error(f"campaign finish failed ({fn.__name__}): {e}", exc_info=True)
+            try: await state.update_data(_finishing=False)
+            except Exception: pass
+            try:
+                await msg.answer("⚠️ Something went wrong while saving the campaign — nothing was created.\n"
+                                 "Please try the last step again, or send /cancel.")
+            except Exception: pass
+    return wrapper
+
+async def _begin_finish(msg, state: FSMContext, uid: int, name: str) -> bool:
+    """Double-submit guard shared by all wizards. False => caller must stop."""
+    data = await state.get_data()
+    if data.get("_finishing"):
+        return False
+    await state.update_data(_finishing=True)
+    if await recent_duplicate_campaign(uid, name):
+        await msg.answer(f"⚠️ A campaign named <b>{name}</b> was just created — not creating a duplicate.")
+        await state.clear()
+        return False
+    count = await count_user_campaigns(uid)
+    limit = await _get_campaign_limit(uid)
+    if count >= limit:
+        await msg.answer(f"❌ <b>Campaign limit reached ({count}/{_slots(limit)})!</b>")
+        await state.clear()
+        return False
+    return True
+
+async def _apply_group_cap(msg, uid: int, groups: list, per_account: dict):
+    """Enforce the plan's max groups per campaign."""
+    cap = (await get_user_limits(uid))["max_groups"]
+    if cap is None or len(groups) <= cap:
+        return groups, per_account
+    keep = set(groups[:cap])
+    await msg.answer(f"⚠️ Your plan allows <b>{cap}</b> groups per campaign — using the first {cap} "
+                     f"(dropped {len(groups) - cap}).")
+    return groups[:cap], {p: [g for g in gs if g in keep] for p, gs in per_account.items()}
+
+@finish_safe
 async def _finish_campaign(msg, state: FSMContext):
     data         = await state.get_data()
     uid          = data.get("_uid") or msg.from_user.id
+    if not await _begin_finish(msg, state, uid, data["name"]):
+        return
+    data["groups"], data["per_account_groups"] = await _apply_group_cap(
+        msg, uid, data["groups"], data.get("per_account_groups", {}))
     buttons_data = data.get("buttons", [])
     ri           = data.get("repeat_interval", 0)
 
@@ -542,11 +642,12 @@ async def _finish_campaign(msg, state: FSMContext):
         f"✅ <b>Campaign '{data['name']}' launched!</b>\n\n"
         f"📋 {acc_lbl} | {len(data['groups'])} groups | {ri_lbl}\n"
         f"💬 Auto-reply: {ar_lbl}\n"
-        f"📊 Slots: {count}/{limit}"
+        f"📊 Slots: {count}/{_slots(limit)}"
     )
     task = asyncio.create_task(schedule_campaign(str(campaign_id)))
     task_registry.register(str(campaign_id), task)
     await state.clear()
+    wizard_guard.reset_user(uid)
 
 # ── /forward_post — Item 11: forward as-is, no button adding step ──────────────
 
@@ -566,38 +667,61 @@ async def new_campaign_from_link(msg: types.Message, state: FSMContext, uid_over
     count = await count_user_campaigns(uid)
     limit = await _get_campaign_limit(uid)
     if count >= limit:
-        return await msg.answer(f"❌ Campaign limit reached ({count}/{limit}).")
+        return await msg.answer(f"❌ Campaign limit reached ({count}/{_slots(limit)}).")
+    if not (await get_user_limits(uid))["forward_post"]:
+        return await msg.answer("🔒 Forward-post campaigns aren't included in your plan.")
     await state.update_data(_uid=uid)
     await state.set_state(LinkImportState.waiting_link)
     await msg.answer(
         "🔗 <b>Forward Post Campaign</b>\n\n"
-        "Send a public post link:\n<code>https://t.me/channel/123</code>\n\n"
-        "The post will be forwarded as-is to all target groups."
+        "Send a post link:\n"
+        "• <code>https://t.me/channel/123</code>\n"
+        "• <code>https://t.me/c/1234567890/55</code> (private channel — your account must be a member)\n\n"
+        "The post is read with <b>your own Telegram account</b> — the bot doesn't need to be an admin "
+        "anywhere. It will be forwarded as-is to your target groups.\n"
+        "<i>Send /cancel to stop. This setup expires after 5 minutes of inactivity.</i>"
     )
 
 @router.message(LinkImportState.waiting_link)
 async def link_step(msg: types.Message, state: FSMContext):
-    link  = msg.text.strip()
-    match = re.match(r"https?://t\.me/([^/]+)/(\d+)", link)
-    if not match:
-        await msg.answer("❌ Invalid format. Must be like: https://t.me/channel/123"); return
-    chat_id = match.group(1)
-    msg_id  = int(match.group(2))
-    data    = await state.get_data()
-    uid     = data.get("_uid") or msg.from_user.id
+    from services.post_fetcher import fetch_post
+    ref = parse_post_link(msg.text or "")
+    if not ref:
+        await msg.answer("❌ Invalid link. It must look like <code>https://t.me/channel/123</code>"); return
+    data = await state.get_data()
+    uid  = data.get("_uid") or msg.from_user.id
+    accounts = await get_user_accounts(uid)
+    if not accounts:
+        await msg.answer("❌ No accounts linked."); await state.clear(); return
+    wait = await msg.answer("⏳ Fetching the post with your account…")
     try:
-        fwd = await msg.bot.forward_message(uid, f"@{chat_id}", msg_id)
-        await state.update_data(
-            forwarded_from=chat_id,
-            forwarded_msg_id=msg_id,
-            forward_file_id=_extract_file_id(fwd),
-            forward_media_type=_extract_media_type(fwd),
-            forward_caption=fwd.caption or fwd.text or "",
-        )
-        await msg.answer("✅ Post fetched!\n\nStep 2 — Enter a name for this campaign:")
-        await state.set_state(LinkImportState.waiting_name)
+        post = await fetch_post(accounts, ref)
     except Exception as e:
-        await msg.answer(f"❌ Could not fetch post: {e}")
+        try: await wait.delete()
+        except Exception: pass
+        hint = ("\n\nFor private channels, one of your linked accounts must be a member."
+                if ref.private else "")
+        await msg.answer(f"❌ <b>Could not fetch the post.</b>\n<i>{str(e)[:300]}</i>{hint}\n\nSend another link or /cancel.")
+        return
+    try: await wait.delete()
+    except Exception: pass
+    await state.update_data(
+        forwarded_from=post["chat"],
+        forwarded_msg_id=post["msg_id"],
+        forward_file_id=None,
+        forward_media_type=post["media_type"],
+        forward_caption=post["text"],
+        forward_private=post["private"],
+        forward_noforwards=post["noforwards"],
+    )
+    snippet = (post["text"] or "").replace("<", "‹")[:250] or "(no text)"
+    extra = "\n⚠️ This channel restricts forwarding — the post will be re-sent as a copy." if post["noforwards"] else ""
+    await msg.answer(
+        f"✅ <b>Post fetched</b> from <b>{post['title']}</b> via <code>{post['account']}</code>\n"
+        f"📎 Type: <b>{post['media_type']}</b>\n📝 {snippet}{extra}\n\n"
+        "Step 2 — Enter a name for this campaign:"
+    )
+    await state.set_state(LinkImportState.waiting_name)
 
 def _extract_file_id(m):
     if m.photo:     return m.photo[-1].file_id
@@ -617,10 +741,11 @@ def _extract_media_type(m):
 
 @router.message(LinkImportState.waiting_name)
 async def link_name_step(msg: types.Message, state: FSMContext):
-    await state.update_data(name=msg.text.strip())
-    # Item 8: Ask accounts FIRST, then fetch groups per account
     data = await state.get_data()
     uid  = data.get("_uid") or msg.from_user.id
+    name = await _check_name(msg, state, msg.text, uid)
+    if not name: return
+    await state.update_data(name=name)
     accounts = await get_user_accounts(uid)
     if not accounts:
         b = InlineKeyboardBuilder()
@@ -680,16 +805,13 @@ async def cb_lgt_exclude_skip(call: types.CallbackQuery, state: FSMContext):
 
 @router.message(LinkImportState.waiting_exclude)
 async def step_link_exclude(msg: types.Message, state: FSMContext):
-    raw      = msg.text.replace("\n", ",")
-    excludes = {
-        g.strip().lstrip("@").replace("https://t.me/", "")
-        for g in raw.split(",") if g.strip()
-    }
+    excl_list, _bad = normalize_group_list(msg.text)
+    excludes = {group_key(g) for g in excl_list}
     data   = await state.get_data()
     groups = data.get("groups", [])
     per_ag = data.get("per_account_groups", {})
     def _keep(g):
-        return g.lstrip("@").replace("https://t.me/", "") not in excludes
+        return group_key(g) not in excludes
     filtered = [g for g in groups if _keep(g)]
     filtered_per = {p: [g for g in gs if _keep(g)] for p, gs in per_ag.items()}
     removed = len(groups) - len(filtered)
@@ -704,7 +826,8 @@ async def link_group_type_cb(call: types.CallbackQuery, state: FSMContext):
     await safe_answer(call)
     gtype = call.data.split("_", 1)[1]   # public | private | both | custom
     data     = await state.get_data()
-    accounts = data.get("all_accounts", [])
+    chosen   = set(data.get("selected_phones", []))
+    accounts = [a for a in data.get("all_accounts", []) if not chosen or a["phone"] in chosen]
 
     if gtype == "custom":
         await state.set_state(LinkImportState.waiting_groups)
@@ -732,9 +855,10 @@ async def link_group_type_cb(call: types.CallbackQuery, state: FSMContext):
 
 @router.message(LinkImportState.waiting_groups)
 async def link_groups_step(msg: types.Message, state: FSMContext):
-    raw    = msg.text.replace("\n", ",")
-    groups = [g.strip().lstrip("@") for g in raw.split(",") if g.strip()]
-    if not groups: await msg.answer("⚠️ Enter at least one group."); return
+    groups, rejected = normalize_group_list(msg.text)
+    if not groups: await msg.answer("⚠️ No valid group found. Send @usernames, t.me links or invite links."); return
+    if rejected:
+        await msg.answer("⚠️ Ignored (not valid): " + ", ".join(f"<code>{r[:30]}</code>" for r in rejected[:5]))
     # Manual entry: use same groups for all selected accounts
     data   = await state.get_data()
     phones = data.get("selected_phones") or []
@@ -750,7 +874,7 @@ async def link_acc_all(call: types.CallbackQuery, state: FSMContext):
     accounts = data.get("all_accounts", [])
     all_phones = [a["phone"] for a in accounts]
     await state.update_data(accounts_used="/all", selected_phones=all_phones)
-    await _fetch_per_account_groups(call.message, state, accounts, flow="link")
+    await _ask_link_groups(call.message, state)
 
 @router.callback_query(F.data == "acc_confirm", LinkImportState.waiting_accounts)
 async def link_acc_confirm(call: types.CallbackQuery, state: FSMContext):
@@ -760,7 +884,7 @@ async def link_acc_confirm(call: types.CallbackQuery, state: FSMContext):
     await safe_answer(call, f"✅ {len(sel)} confirmed")
     await state.update_data(accounts_used=",".join(sel))
     accounts = [a for a in data.get("all_accounts", []) if a["phone"] in sel]
-    await _fetch_per_account_groups(call.message, state, accounts, flow="link")
+    await _ask_link_groups(call.message, state)
 
 async def _fetch_per_account_groups(
     msg, state: FSMContext, accounts: list,
@@ -830,15 +954,21 @@ async def link_acc_toggle(call: types.CallbackQuery, state: FSMContext):
 
 @router.message(LinkImportState.waiting_delay_groups)
 async def link_delay_g(msg: types.Message, state: FSMContext):
-    try: await state.update_data(delay_groups=int(msg.text))
+    try: val = int(msg.text)
     except ValueError: await msg.answer("⚠️ Number please:"); return
+    if val < 0: await msg.answer("⚠️ Enter 0 or more:"); return
+    data = await state.get_data()
+    if not await _check_delay(msg, data.get("_uid") or msg.from_user.id, val): return
+    await state.update_data(delay_groups=val)
     await state.set_state(LinkImportState.waiting_delay_messages)
     await msg.answer("Step 5 — Delay between messages per group (seconds):")
 
 @router.message(LinkImportState.waiting_delay_messages)
 async def link_delay_m(msg: types.Message, state: FSMContext):
-    try: await state.update_data(delay_messages=int(msg.text))
+    try: val = int(msg.text)
     except ValueError: await msg.answer("⚠️ Number please:"); return
+    if val < 0: await msg.answer("⚠️ Enter 0 or more:"); return
+    await state.update_data(delay_messages=val)
     await state.set_state(LinkImportState.waiting_repeat)
     await msg.answer("Step 6 — Repeat interval seconds (0 = run once):")
 
@@ -852,8 +982,7 @@ async def link_repeat(msg: types.Message, state: FSMContext):
     await state.update_data(repeat_interval=ri)
     data = await state.get_data()
     uid  = data.get("_uid") or msg.from_user.id
-    user = await users_col.find_one({"telegram_id": uid})
-    is_premium = bool(user and user.get("is_premium")) or uid in ADMINS
+    is_premium = (await get_user_limits(uid))["auto_reply"]
     if not is_premium:
         await state.update_data(auto_reply_message="", auto_reply_enabled=False)
         await _finish_link_campaign(msg, state)
@@ -881,10 +1010,15 @@ async def link_auto_reply_step(msg: types.Message, state: FSMContext):
     await msg.answer("✅ Auto-reply saved!")
     await _finish_link_campaign(msg, state)
 
+@finish_safe
 async def _finish_link_campaign(msg, state: FSMContext):
     data = await state.get_data()
     uid  = data.get("_uid") or msg.from_user.id
+    if not await _begin_finish(msg, state, uid, data["name"]):
+        return
     ri   = data.get("repeat_interval", 0)
+    data["groups"], data["per_account_groups"] = await _apply_group_cap(
+        msg, uid, data["groups"], data.get("per_account_groups", {}))
 
     bot_wm     = await get_setting("watermark_bot_username", "")
     updates_wm = await get_setting("watermark_updates_channel", "")
@@ -907,7 +1041,10 @@ async def _finish_link_campaign(msg, state: FSMContext):
         auto_reply_enabled=data.get("auto_reply_enabled", False),
         watermark_bot_username=bot_wm,
         watermark_updates_channel=updates_wm,
-        per_account_groups=data.get("per_account_groups", {}),  # Item 8
+        per_account_groups=data.get("per_account_groups", {}),
+        campaign_type="forward",
+        forward_text=data.get("forward_caption", ""),
+        forward_private=data.get("forward_private", False),
     )
     ar_lbl = "✅ ON" if data.get("auto_reply_enabled") else "❌ OFF"
     await msg.answer(
@@ -918,6 +1055,7 @@ async def _finish_link_campaign(msg, state: FSMContext):
     task = asyncio.create_task(schedule_campaign(str(campaign_id)))
     task_registry.register(str(campaign_id), task)
     await state.clear()
+    wizard_guard.reset_user(uid)
 
 # ── /my_campaigns ─────────────────────────────────────────────────────────────
 
@@ -936,7 +1074,7 @@ async def _send_campaigns_list(uid, msg):
         b.row(InlineKeyboardButton(text="📣 New Campaign", callback_data="camp_new_msg"))
         b.row(InlineKeyboardButton(text="🏠 Main Menu",    callback_data="menu_main"))
         return await msg.answer("No campaigns yet.", reply_markup=b.as_markup())
-    await msg.answer(f"📣 <b>Your Campaigns ({len(campaigns)}/{limit})</b>")
+    await msg.answer(f"📣 <b>Your Campaigns ({len(campaigns)}/{_slots(limit)})</b>")
     for c in campaigns:
         cid    = str(c["_id"])
         status = c.get("status", "stopped")
@@ -948,6 +1086,9 @@ async def _send_campaigns_list(uid, msg):
         btns   = c.get("buttons", [])
         ar     = "💬" if c.get("auto_reply_enabled") else ""
         btn_tag = f" [{len(btns)} btns]" if btns else ""
+        ctype   = c.get("campaign_type")
+        if ctype == "multi":   btn_tag += f" 🎲 {len(c.get('messages', []))} msgs"
+        elif ctype == "forward": btn_tag += " 🔗 forward"
         # Item 5: show intervals in the listing
         intervals_line = (
             f"⏱ Groups: {dg}s | Msgs: {dm}s | Repeat: {ri_lbl}"
@@ -1000,7 +1141,7 @@ async def cb_delete(call: types.CallbackQuery):
     b = InlineKeyboardBuilder()
     b.row(InlineKeyboardButton(text="📣 New Campaign", callback_data="camp_new_msg"))
     b.row(InlineKeyboardButton(text="🏠 Main Menu",    callback_data="menu_main"))
-    try: await call.message.edit_text(f"🗑️ Deleted. Slots: {count}/{limit}", reply_markup=b.as_markup())
+    try: await call.message.edit_text(f"🗑️ Deleted. Slots: {count}/{_slots(limit)}", reply_markup=b.as_markup())
     except Exception: pass
 
 @router.callback_query(F.data.startswith("camp_logs:"))
@@ -1025,6 +1166,17 @@ async def cb_preview(call: types.CallbackQuery):
         media_type = campaign.get("media_type")
         buttons    = campaign.get("buttons", [])
         preview_kb = build_inline_url_keyboard(buttons)
+
+        if campaign.get("campaign_type") == "multi":
+            await call.message.answer(f"👁 <b>Preview: {name}</b> — {len(campaign.get('messages', []))} messages (sent in random order)")
+            for i, m in enumerate(campaign.get("messages", []), 1):
+                await _preview_one(call.message, m.get("text", ""), m.get("media_path"), m.get("media_type"), preview_kb, f"#{i}")
+            return
+        if campaign.get("campaign_type") == "forward":
+            await call.message.answer(
+                f"👁 <b>Preview: {name}</b>\n🔗 Forwards post <code>{campaign.get('forwarded_from')}/{campaign.get('forwarded_msg_id')}</code>"
+                f" ({media_type or 'text'})\n\n{(campaign.get('forward_text') or '')[:900]}")
+            return
 
         # Fix 9: send header separately so the campaign message itself is
         # rendered exactly as it will appear — full HTML, premium emojis intact.
@@ -1163,3 +1315,23 @@ async def _send_logs(call):
 async def _set_status(cid, status):
     from database import db
     await db.campaigns.update_one({"_id": ObjectId(cid)}, {"$set": {"status": status}})
+
+
+async def _preview_one(target, text, media_id, media_type, kb, label=""):
+    """Preview a single message of a multi-message campaign."""
+    try:
+        if label:
+            await target.answer(f"<b>Message {label}</b>")
+        if media_id and media_type == "photo":
+            await target.answer_photo(media_id, caption=text or None, parse_mode="HTML", reply_markup=kb)
+        elif media_id and media_type == "video":
+            await target.answer_video(media_id, caption=text or None, parse_mode="HTML", reply_markup=kb)
+        elif media_id and media_type == "animation":
+            await target.answer_animation(media_id, caption=text or None, parse_mode="HTML", reply_markup=kb)
+        elif media_id and media_type == "sticker":
+            await target.answer_sticker(media_id)
+            if text: await target.answer(text, parse_mode="HTML", reply_markup=kb)
+        else:
+            await target.answer(text or "(empty)", parse_mode="HTML", reply_markup=kb)
+    except Exception as e:
+        await target.answer(f"⚠️ Preview error: {e}")

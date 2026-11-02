@@ -1,6 +1,6 @@
 TEXTS = {
     "en": {
-        "start": "Welcome to the TG Hyper Promo Bot!",
+        "start": "Welcome to Falcron Ads!",
         "help": "This bot helps you manage promotional campaigns.",
         "error": "An error occurred: ",
     },

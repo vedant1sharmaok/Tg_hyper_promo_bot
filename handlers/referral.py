@@ -217,11 +217,15 @@ async def cb_referral_redeem(call: types.CallbackQuery):
     base   = curr if isinstance(curr, datetime.datetime) and curr > now else now
     expiry = base + datetime.timedelta(days=days)
 
-    await users_col.update_one(
-        {"telegram_id": uid},
-        {"$set": {"is_premium": True, "premium_expiry": expiry, "premium_plan": "Referral Reward"}},
-        upsert=True,
-    )
+    was_premium = bool(user and user.get("is_premium"))
+    upd = {"$set": {"is_premium": True, "premium_expiry": expiry}}
+    if not was_premium:
+        # fresh premium: use the global premium limits, not a stale snapshot of an old plan
+        upd["$set"]["premium_plan"] = "Referral Reward"
+        upd["$unset"] = {"premium_limits": ""}
+    await users_col.update_one({"telegram_id": uid}, upd, upsert=True)
+    from database import unfreeze_user_accounts
+    await unfreeze_user_accounts(uid)
 
     await call.answer("🎉 Redeemed!", show_alert=True)
     rows = [[SB_ROW("🏠 Main Menu", callback_data="menu_main", style="primary")]]

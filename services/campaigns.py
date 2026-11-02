@@ -18,8 +18,18 @@ async def save_campaign(
     watermark_bot_username: str = "",
     watermark_updates_channel: str = "",
     per_account_groups: dict | None = None,  # Item 8: {phone: [groups]}
+    messages: list | None = None,            # multi-message campaign: [{text, media_path, media_type}]
+    campaign_type: str | None = None,        # "text" | "forward" | "multi"
+    forward_text: str | None = None,         # cached text/caption of a forwarded post
+    forward_private: bool = False,           # post came from a private channel link (t.me/c/..)
 ):
+    if not campaign_type:
+        campaign_type = "multi" if messages else ("forward" if (forwarded_from and forwarded_msg_id) else "text")
     doc = {
+        "campaign_type":             campaign_type,
+        "messages":                  messages or [],
+        "forward_text":              forward_text or "",
+        "forward_private":           bool(forward_private),
         "owner_id":                  owner_id,
         "name":                      name,
         "text":                      text,
@@ -64,3 +74,23 @@ async def delete_campaign(campaign_id: str):
 
 async def get_active_campaigns():
     return await campaigns_col.find({"status": "active"}).to_list(200)
+
+
+async def campaign_name_exists(owner_id: int, name: str) -> bool:
+    """Case-insensitive duplicate-name check (duplicate-campaign protection)."""
+    import re
+    return await campaigns_col.find_one({
+        "owner_id": owner_id,
+        "name": {"$regex": f"^{re.escape(name.strip())}$", "$options": "i"},
+    }) is not None
+
+
+async def recent_duplicate_campaign(owner_id: int, name: str, seconds: int = 120) -> bool:
+    """True if a campaign with this name was created in the last ``seconds`` (double-tap guard)."""
+    from datetime import timedelta
+    import re
+    return await campaigns_col.find_one({
+        "owner_id": owner_id,
+        "name": {"$regex": f"^{re.escape(name.strip())}$", "$options": "i"},
+        "created_at": {"$gte": datetime.utcnow() - timedelta(seconds=seconds)},
+    }) is not None

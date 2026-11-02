@@ -3,6 +3,7 @@ import asyncio
 import os
 import sys
 import filelock
+from logging.handlers import TimedRotatingFileHandler
 from fastapi import FastAPI
 from aiogram import Bot, Dispatcher, types, BaseMiddleware
 from aiogram.types import BotCommand, Update
@@ -22,7 +23,8 @@ logging.basicConfig(
     format="%(asctime)s | %(levelname)-8s | %(name)s | %(message)s",
     handlers=[
         logging.StreamHandler(sys.stdout),
-        logging.FileHandler("bot.log", encoding="utf-8"),
+        # daily rotation; old files are removed by services/log_maintenance (admin: Backup & Logs)
+        TimedRotatingFileHandler("bot.log", when="midnight", backupCount=0, encoding="utf-8"),
     ]
 )
 logger = logging.getLogger("main")
@@ -34,6 +36,12 @@ if not BOT_TOKEN:
 
 bot = Bot(token=BOT_TOKEN, parse_mode=ParseMode.HTML)
 dp  = Dispatcher(storage=MemoryStorage())
+
+# Falcron Ads UI layer: premium emoji + coloured/icon buttons for EVERYTHING the bot sends
+# (aiogram calls and the raw Bot API calls). Falls back to plain emoji automatically.
+from utils.tg_ui_layer import install_aiogram_layer, install_httpx_layer
+install_aiogram_layer(bot)
+install_httpx_layer()
 
 # ── Item 10: Ban check middleware ─────────────────────────────────────────────
 
@@ -63,7 +71,7 @@ class BanCheckMiddleware(BaseMiddleware):
                     user = await users_col.find_one({"telegram_id": uid}, {"is_banned": 1})
                     if user and user.get("is_banned"):
                         try:
-                            await bot.send_message(uid, "🚫 You have been banned from using this bot.")
+                            await bot.send_message(uid, "🚫 <b>Access blocked</b> - <i>you have been banned from using this bot.</i>")
                         except Exception:
                             pass
                         return
@@ -73,6 +81,11 @@ class BanCheckMiddleware(BaseMiddleware):
         return await handler(event, data)
 
 dp.update.outer_middleware(BanCheckMiddleware())
+
+# 5-minute inactivity timeout + spam / duplicate-input protection for campaign wizards
+from utils.wizard_guard import WizardGuardMiddleware
+dp.message.middleware(WizardGuardMiddleware())
+dp.callback_query.middleware(WizardGuardMiddleware())
 
 # ── Register handlers ─────────────────────────────────────────────────────────
 
@@ -92,6 +105,9 @@ try:
     from handlers.sos            import router as sos_router
     from handlers.profile        import router as profile_router
     from handlers.reseller       import router as reseller_router
+    from handlers.admin_backup   import router as admin_backup_router
+    from handlers.autodm         import router as autodm_router
+    from handlers.multi_campaign import router as multi_campaign_router
     logger.info("All handlers imported successfully")
 except Exception as e:
     logger.critical(f"Failed to import handlers: {e}", exc_info=True)
@@ -100,6 +116,8 @@ except Exception as e:
 dp.include_router(user_router)
 dp.include_router(admin_router)
 dp.include_router(account_router)
+dp.include_router(autodm_router)           # before campaign_router: its /cancel is state-specific
+dp.include_router(multi_campaign_router)
 dp.include_router(campaign_router)
 dp.include_router(logs_router)
 dp.include_router(scraper_router)
@@ -111,6 +129,7 @@ dp.include_router(referral_router)
 dp.include_router(sos_router)
 dp.include_router(profile_router)
 dp.include_router(reseller_router)
+dp.include_router(admin_backup_router)
 logger.info("All routers registered")
 
 try:
@@ -159,6 +178,11 @@ async def lifespan(app: FastAPI):
             logger.warning(f"set_bot_commands failed ({e})")
 
         asyncio.create_task(run_polling())
+        from services.db_backup import backup_loop
+        from services.log_maintenance import cleanup_loop as local_log_cleanup_loop
+        asyncio.create_task(backup_loop(bot))                  # DB backup to channel (interval from admin panel)
+        asyncio.create_task(local_log_cleanup_loop())          # trim/rotate local log files
+        asyncio.create_task(_resume_campaigns())               # restart every "active" campaign
         asyncio.create_task(scheduler_loop())
         asyncio.create_task(auto_log_cleanup_loop())
         asyncio.create_task(premium_expiry_check_loop())
@@ -167,6 +191,11 @@ async def lifespan(app: FastAPI):
         asyncio.create_task(inactive_campaign_cleanup_loop())  # Item 6
         asyncio.create_task(free_tier_reset_loop())            # Item 2
         asyncio.create_task(stopped_campaign_cleanup_loop())   # Item 14
+        try:
+            from services.autodm import autodm_manager
+            asyncio.create_task(autodm_manager.start())        # Auto-DM listeners
+        except Exception as e:
+            logger.warning(f"Auto-DM manager failed to start: {e}")
         logger.info("Bot is live ✅")
         yield
 
@@ -209,6 +238,9 @@ async def set_bot_commands(bot: Bot):
         BotCommand(command="new_campaign",        description="📣 Create new campaign"),
         BotCommand(command="my_campaigns",        description="📋 Manage campaigns"),
         BotCommand(command="forward_post",        description="🔗 Forward post as campaign"),
+        BotCommand(command="multi_campaign",      description="🎲 Multi-message campaign"),
+        BotCommand(command="autodm",              description="💬 Auto DM for new chats"),
+        BotCommand(command="cancel",              description="❌ Cancel current setup"),
         BotCommand(command="scrape_groups",       description="🔍 Search public groups"),
         BotCommand(command="groups",              description="👥 List joined groups"),
         BotCommand(command="autojoin",            description="🚀 Auto-join groups"),
@@ -218,6 +250,16 @@ async def set_bot_commands(bot: Bot):
         BotCommand(command="panel",               description="🛠️ Admin panel (admin only)"),
     ]
     await bot.set_my_commands(commands)
+
+
+async def _resume_campaigns():
+    """Campaigns marked 'active' in the DB have no running task after a restart/redeploy."""
+    try:
+        await asyncio.sleep(5)
+        from handlers.message import schedule_existing_campaigns
+        await schedule_existing_campaigns()
+    except Exception as e:
+        logger.error(f"resume campaigns failed: {e}", exc_info=True)
 
 
 async def scheduler_loop():
@@ -389,7 +431,7 @@ async def _freeze_user_on_expiry(uid: int):
     # Freeze extra accounts — keep first, deactivate others
     all_accounts = await accounts_col.find({"owner_id": uid}).sort("_id", 1).to_list(100)
     for acc in all_accounts[1:]:
-        await accounts_col.update_one({"_id": acc["_id"]}, {"$set": {"active": False}})
+        await accounts_col.update_one({"_id": acc["_id"]}, {"$set": {"active": False, "frozen": True}})
 
     # Keep only first campaign, stop/delete the rest
     all_camps = await campaigns_col.find({"owner_id": uid}).sort("_id", 1).to_list(100)
@@ -541,9 +583,11 @@ async def stopped_campaign_cleanup_loop():
                 await asyncio.sleep(3600); continue
 
             from database import campaigns_col
-            # Get stopped campaign media IDs
+            # Only campaigns stopped for 7+ days: wiping them straight away made the
+            # Restart button (and renewing premium) bring back empty campaigns.
+            cutoff = datetime.datetime.utcnow() - datetime.timedelta(days=7)
             stopped = await campaigns_col.find(
-                {"status": "stopped"},
+                {"status": "stopped", "last_run_at": {"$lt": cutoff}, "_data_cleared": {"$ne": True}},
                 {"media_path": 1, "name": 1}
             ).to_list(1000)
 

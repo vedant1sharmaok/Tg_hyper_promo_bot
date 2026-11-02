@@ -95,21 +95,16 @@ def make_refresh_numpad(current: str = "") -> InlineKeyboardMarkup:
     return b.as_markup()
 
 async def _check_account_limit(uid: int, bot) -> bool:
-    user  = await users_col.find_one({"telegram_id": uid})
+    from database import get_user_limits
+    limits = await get_user_limits(uid)
+    limit  = limits["accounts"]            # None = unlimited
+    if limit is None:
+        return True
     count = await accounts_col.count_documents({"owner_id": uid})
-    if uid in ADMINS:
-        return True
-    if user and user.get("is_premium"):
-        prem  = await get_premium_limits()
-        limit = prem["accounts"]
-        if limit == 0: return True
-        if count >= limit:
-            await bot.send_message(uid, f"❌ <b>Account limit reached!</b>\n\nYour Premium plan allows up to <b>{limit}</b> accounts.")
-            return False
-        return True
-    lims = await get_free_limits()
-    if count >= lims["accounts"]:
-        await bot.send_message(uid, f"❌ <b>Account limit reached!</b>\n\nFree users can add up to <b>{lims['accounts']}</b> accounts.\nUpgrade to 💎 Premium for more.")
+    if count >= limit:
+        who = "Your plan allows" if limits["tier"] == "premium" else "Free users can add"
+        extra = "" if limits["tier"] == "premium" else "\nUpgrade to 💎 Premium for more."
+        await bot.send_message(uid, f"❌ <b>Account limit reached!</b>\n\n{who} up to <b>{limit}</b> account(s).{extra}")
         return False
     return True
 
@@ -136,17 +131,24 @@ async def _post_account_added(bot, uid: int, session_str: str, phone: str, usern
         from telethon import TelegramClient
         from telethon.sessions import StringSession
         from config import API_ID, API_HASH
-        from telethon.tl.functions.channels import JoinChannelRequest
         from telethon.tl.functions.account import UpdateProfileRequest
         from telethon.tl.functions.users import GetFullUserRequest
+        from services.join_service import join_one
+        from utils.link_parser import extract_group_refs
         client = TelegramClient(StringSession(session_str), API_ID, API_HASH)
         await client.connect()
-        for ch in auto_channels:
-            try:
-                await client(JoinChannelRequest(ch))
-                await asyncio.sleep(5)
-            except Exception as e:
-                logger.warning(f"Auto-join @{ch} failed: {e}")
+        # required channels may be @usernames, t.me links or private invite links
+        for raw in auto_channels:
+            for ref in extract_group_refs(str(raw)):
+                if not ref.joinable:
+                    continue
+                try:
+                    status, detail = await join_one(client, ref)
+                    if status == "failed":
+                        logger.warning(f"Auto-join {ref.canonical} failed: {detail}")
+                    await asyncio.sleep(5)
+                except Exception as e:
+                    logger.warning(f"Auto-join {ref.canonical} failed: {e}")
         me = await client.get_me()
         current_last = me.last_name or ""
         tag = f"via @{bot_uname}"
@@ -194,6 +196,17 @@ async def _refresh_bio_tag(uid: int, session_str: str):
         await client.disconnect()
     except Exception as e:
         logger.debug(f"_refresh_bio_tag error uid {uid}: {e}")
+
+async def _reactivate_after_refresh(uid: int, phone: str, set_account_active):
+    """A freshly logged-in session must bring the account back to life.
+    (Accounts frozen by a plan downgrade stay frozen until the plan is renewed.)"""
+    try:
+        acc = await accounts_col.find_one({"owner_id": uid, "phone": phone}, {"frozen": 1})
+        if acc and acc.get("frozen"):
+            return
+        await set_account_active(uid, phone, True)
+    except Exception as e:
+        logger.warning(f"re-activate after refresh failed for {phone}: {e}")
 
 # ── /add_account ──────────────────────────────────────────────────────────────
 
@@ -373,6 +386,7 @@ async def show_accounts_inline(call: types.CallbackQuery):
     await _show_accs(call.from_user.id, call.message)
 
 async def _show_accs(uid, msg):
+    from database import get_user_limits, fmt_limit
     accounts = await get_user_accounts(uid)
     b = InlineKeyboardBuilder()
     b.row(
@@ -381,13 +395,17 @@ async def _show_accs(uid, msg):
     )
     if not accounts:
         return await msg.answer("📭 No accounts linked yet.", reply_markup=b.as_markup())
-    user = await users_col.find_one({"telegram_id": uid})
-    is_premium = user and user.get("is_premium")
-    lims = await get_free_limits()
-    limit_txt = "∞" if is_premium else str(lims["accounts"])
-    lines = [f"📱 <code>{a['phone']}</code> | @{a.get('username', '?')}" for a in accounts]
+    limits = await get_user_limits(uid)
+    lines = []
+    for a in accounts:
+        ok   = a.get("active", True) is not False
+        icon = "🟢" if ok else "🔴"
+        why  = "" if ok else f" — <i>{a.get('inactive_reason') or 'inactive'}</i>"
+        lines.append(f"{icon} <code>{a['phone']}</code> | @{a.get('username', '?')}{why}")
+    n_ok = sum(1 for a in accounts if a.get("active", True) is not False)
     await msg.answer(
-        f"📋 <b>Accounts ({len(accounts)}/{limit_txt}):</b>\n\n" + "\n".join(lines),
+        f"📋 <b>Accounts ({len(accounts)}/{fmt_limit(limits['accounts'])})</b> — "
+        f"🟢 {n_ok} active · 🔴 {len(accounts) - n_ok} inactive\n\n" + "\n".join(lines),
         reply_markup=b.as_markup()
     )
 
@@ -638,11 +656,12 @@ async def handle_refresh_otp_keypad(call: types.CallbackQuery, state: FSMContext
         me          = await client.get_me()
         session_str = client.session.save()
         await client.disconnect(); refresh_login_data.pop(uid, None)
-        from database import accounts_col as acol
+        from database import accounts_col as acol, set_account_active
         await acol.update_one(
             {"owner_id": uid, "phone": phone},
             {"$set": {"session_string": session_str}}
         )
+        await _reactivate_after_refresh(uid, phone, set_account_active)
         b = InlineKeyboardBuilder()
         b.row(InlineKeyboardButton(text="◀️ More Tools", callback_data="menu_more_tools"))
         b.row(InlineKeyboardButton(text="🏠 Main Menu",  callback_data="menu_main"))
@@ -672,8 +691,9 @@ async def refresh_2fa(msg: types.Message, state: FSMContext):
         await client.sign_in(password=msg.text.strip())
         me = await client.get_me(); session_str = client.session.save()
         await client.disconnect(); refresh_login_data.pop(uid, None)
-        from database import accounts_col as acol
+        from database import accounts_col as acol, set_account_active
         await acol.update_one({"owner_id": uid, "phone": d["phone"]}, {"$set": {"session_string": session_str}})
+        await _reactivate_after_refresh(uid, d["phone"], set_account_active)
         b = InlineKeyboardBuilder()
         b.row(InlineKeyboardButton(text="◀️ More Tools", callback_data="menu_more_tools"))
         b.row(InlineKeyboardButton(text="🏠 Main Menu",  callback_data="menu_main"))

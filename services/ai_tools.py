@@ -28,7 +28,7 @@ async def _chat(prompt: str) -> str:
         "Authorization": f"Bearer {cfg['api_key']}",
         "Content-Type":  "application/json",
         "HTTP-Referer":  "https://t.me/mypromobot",
-        "X-Title":       "TG Hyper Promo Bot",
+        "X-Title":       "Falcron Ads",
     }
     payload = {
         "model":    cfg["model"],

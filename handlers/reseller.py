@@ -1,3 +1,4 @@
+import os
 """
 Items 12 & 13: Reseller system.
 - Admin adds resellers by UID with commission % and discount %.

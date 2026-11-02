@@ -10,6 +10,7 @@ from telethon.tl.types import KeyboardButtonRow, KeyboardButtonUrl
 from config import API_ID, API_HASH
 from database import db, add_free_usage_seconds, get_free_tier_settings
 from utils.premium_emoji import safe_text as _safe_text, strip_premium_emojis
+from utils.message_bag import MessageBag
 
 logger       = logging.getLogger("services.dispatcher")
 accounts_col = db.accounts
@@ -55,7 +56,7 @@ async def dispatch_campaign(campaign):
     """
     Dispatch a campaign to all target groups.
     Item 2:  tracks free usage time and stops when monthly limit reached.
-    Item 8:  per_account_groups â each account sends to its own group list.
+    Item 8:  per_account_groups — each account sends to its own group list.
     Item 9:  parse_mode='html' supports premium emoji tags.
     Item 14: updates last_run_at on every cycle.
     """
@@ -97,7 +98,20 @@ async def dispatch_campaign(campaign):
             raw_id = media_id.rsplit("/", 1)[-1].rsplit(".", 1)[0]
         media_bytes = await _download_media_bytes(raw_id)
         if not media_bytes:
-            logger.warning(f"[{campaign['name']}] Media download failed â text only")
+            logger.warning(f"[{campaign['name']}] Media download failed — text only")
+
+    # Multi-message campaign: pre-download each message's media once, rotate randomly per group
+    multi_msgs = campaign.get("messages") or []
+    is_multi   = campaign.get("campaign_type") == "multi" and len(multi_msgs) > 0
+    multi_media: dict[str, bytes | None] = {}
+    bag = None
+    if is_multi:
+        for m in multi_msgs:
+            fid = m.get("media_path")
+            if fid and fid not in multi_media:
+                raw_fid = fid.rsplit("/", 1)[-1].rsplit(".", 1)[0] if "/" in fid else fid
+                multi_media[fid] = await _download_media_bytes(raw_fid)
+        bag = MessageBag(multi_msgs)
 
     tl_buttons = _build_telethon_buttons(buttons) if buttons else None
 
@@ -113,7 +127,10 @@ async def dispatch_campaign(campaign):
         if not phones:
             logger.warning(f"[{campaign['name']}] No account phones.")
             return
-        accounts = await accounts_col.find({"phone": {"$in": phones}}).to_list(100)
+        accounts = await accounts_col.find({"owner_id": owner_id, "phone": {"$in": phones}}).to_list(100)
+
+    # accounts frozen (premium expired) or marked dead are skipped
+    accounts = [a for a in accounts if a.get("active", True) is not False]
 
     if not accounts:
         logger.warning(f"[{campaign['name']}] No accounts in DB.")
@@ -124,7 +141,7 @@ async def dispatch_campaign(campaign):
     is_premium = bool(user and user.get("is_premium")) if user else False
     is_admin_user = owner_id in (await _get_admins())
 
-    logger.info(f"[{campaign['name']}] Starting â {len(groups)} groups, {len(accounts)} accounts")
+    logger.info(f"[{campaign['name']}] Starting — {len(groups)} groups, {len(accounts)} accounts")
     cycle_start = datetime.utcnow()
 
     for acc in accounts:
@@ -139,6 +156,8 @@ async def dispatch_campaign(campaign):
             await client.connect()
             if not await client.is_user_authorized():
                 logger.warning(f"[{campaign['name']}] {acc['phone']} not authorized.")
+                from database import set_account_active
+                await set_account_active(owner_id, acc["phone"], False, "session expired")
                 continue
 
             await _apply_account_watermark(client, campaign)
@@ -162,6 +181,13 @@ async def dispatch_campaign(campaign):
 
                 try:
                     sent = None
+                    # payload for THIS group (random message for multi-message campaigns)
+                    g_text, g_media_bytes, g_media_type = text, media_bytes, media_type
+                    if is_multi:
+                        pick = bag.next()
+                        g_text        = await _safe_text(pick.get("text", ""))
+                        g_media_type  = pick.get("media_type")
+                        g_media_bytes = multi_media.get(pick.get("media_path"))
 
                     # Resolve group identifier — Telethon needs int for peer IDs,
                     # accepts @username strings and t.me/+HASH invite links as-is.
@@ -172,28 +198,23 @@ async def dispatch_campaign(campaign):
                     group = resolved_group
 
                     if forwarded_from and forwarded_msg_id:
-                        fwd_result = await client.forward_messages(
-                            entity=group,
-                            messages=int(forwarded_msg_id),
-                            from_peer=forwarded_from,
-                        )
-                        sent = fwd_result[0] if isinstance(fwd_result, list) else fwd_result
+                        sent = await _forward_or_copy(client, group, forwarded_from, int(forwarded_msg_id))
 
-                    elif media_bytes:
+                    elif g_media_bytes:
                         ext_map = {
                             "photo": ".jpg", "video": ".mp4", "animation": ".gif",
                             "sticker": ".webp", "audio": ".mp3", "voice": ".ogg",
                             "document": ".bin",
                         }
-                        ext = ext_map.get(media_type or "photo", ".jpg")
-                        buf = io.BytesIO(media_bytes)
+                        ext = ext_map.get(g_media_type or "photo", ".jpg")
+                        buf = io.BytesIO(g_media_bytes)
                         buf.name = f"media{ext}"
-                        force_document = media_type in ("document", "audio", "voice")
+                        force_document = g_media_type in ("document", "audio", "voice")
                         # Issue 4: try html (premium emoji), fall back if rejected
                         try:
                             sent = await client.send_file(
                                 group, buf,
-                                caption=text,
+                                caption=g_text,
                                 buttons=tl_buttons,
                                 force_document=force_document,
                                 parse_mode='html',
@@ -202,7 +223,7 @@ async def dispatch_campaign(campaign):
                             if any(k in str(_ee).lower() for k in ("emoji","entities","unsupported")):
                                 sent = await client.send_file(
                                     group, buf,
-                                    caption=strip_premium_emojis(text),
+                                    caption=strip_premium_emojis(g_text),
                                     buttons=tl_buttons,
                                     force_document=force_document,
                                     parse_mode='html',
@@ -214,7 +235,7 @@ async def dispatch_campaign(campaign):
                         # Issue 4: try html (premium emoji), fall back if rejected
                         try:
                             sent = await client.send_message(
-                                group, text,
+                                group, g_text,
                                 buttons=tl_buttons,
                                 link_preview=False,
                                 parse_mode='html',
@@ -222,7 +243,7 @@ async def dispatch_campaign(campaign):
                         except Exception as _ee:
                             if any(k in str(_ee).lower() for k in ("emoji","entities","unsupported")):
                                 sent = await client.send_message(
-                                    group, strip_premium_emojis(text),
+                                    group, strip_premium_emojis(g_text),
                                     buttons=tl_buttons,
                                     link_preview=False,
                                     parse_mode='html',
@@ -244,7 +265,7 @@ async def dispatch_campaign(campaign):
                         "timestamp":     datetime.utcnow(),
                         "status":        "success",
                     })
-                    logger.info(f"[{campaign['name']}] â @{group}")
+                    logger.info(f"[{campaign['name']}] ✅ @{group}")
                     await asyncio.sleep(delay_msg)
                     await asyncio.sleep(delay_group)
 
@@ -254,7 +275,7 @@ async def dispatch_campaign(campaign):
                 except asyncio.CancelledError:
                     raise
                 except Exception as e:
-                    logger.error(f"[{campaign['name']}] â @{group}: {e}")
+                    logger.error(f"[{campaign['name']}] ❌ @{group}: {e}")
                     await logs_col.insert_one({
                         "campaign":      campaign["name"],
                         "group":         group,
@@ -277,6 +298,31 @@ async def dispatch_campaign(campaign):
     if not is_premium and not is_admin_user:
         elapsed = int((datetime.utcnow() - cycle_start).total_seconds())
         await add_free_usage_seconds(owner_id, elapsed)
+
+
+async def _resolve_source(client, from_peer):
+    from services.post_fetcher import resolve_source
+    return await resolve_source(client, from_peer)
+
+
+async def _forward_or_copy(client, group, from_peer, msg_id: int):
+    """
+    Forward a post (shows "Forwarded from"). If forwarding is impossible — restricted
+    channel (noforwards), source not resolvable for this account, ... — re-send the post's
+    content as a copy instead, read with the SAME user account (no bot permissions involved).
+    """
+    try:
+        res = await client.forward_messages(entity=group, messages=msg_id, from_peer=from_peer)
+        return res[0] if isinstance(res, list) else res
+    except FloodWaitError:
+        raise
+    except Exception as fwd_err:
+        logger.info(f"forward failed ({fwd_err.__class__.__name__}: {fwd_err}) → sending a copy instead")
+        src = await _resolve_source(client, from_peer)
+        post = await client.get_messages(src, ids=msg_id)
+        if not post:
+            raise RuntimeError("source post no longer available") from fwd_err
+        return await client.send_message(group, post)
 
 
 async def _get_admins() -> list[int]:
@@ -320,10 +366,10 @@ async def _check_free_tier_limit(owner_id: int, campaign: dict, campaign_id) -> 
                         json={
                             "chat_id": owner_id,
                             "text": (
-                                f"â±ï¸ <b>Monthly Free Tier Ended</b>\n\n"
+                                f"⏱️ <b>Monthly Free Tier Ended</b>\n\n"
                                 f"Campaign <b>{campaign['name']}</b> has been stopped.\n\n"
                                 f"You've used your <b>{limit_min} minutes</b> of free ad time this month.\n"
-                                f"â­ <b>Upgrade to Premium</b> to run ads 24/7 without limits!"
+                                f"⭐ <b>Upgrade to Premium</b> to run ads 24/7 without limits!"
                             ),
                             "parse_mode": "HTML",
                         }
