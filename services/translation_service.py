@@ -1,121 +1,44 @@
 """
-Item 10: Auto-translation service using Google Translate (unofficial web endpoint).
-No API key required. Uses the same endpoint the Google Translate web UI uses.
-Premium emojis are extracted before translation and re-inserted afterward so
-they are never sent through Google's servers and never converted to plain text.
+Translation helpers used by the AI tools and the admin "translate a campaign text" tool.
+
+The real work is done by services/i18n.py (token protection, cache, provider chain). This module
+keeps the old public names so existing imports keep working.
+Premium emoji (<tg-emoji>), tags, links, @mentions and numbers are never sent to a provider.
 """
-import asyncio
-import re
 import logging
-import httpx
+
+from services import i18n
 
 logger = logging.getLogger("services.translation")
 
-# Languages available in the bot language picker
-SUPPORTED_LANGUAGES: dict[str, str] = {
-    "en": "🇬🇧 English",
-    "ru": "🇷🇺 Русский",
-    "ar": "🇸🇦 العربية",
-    "fr": "🇫🇷 Français",
-    "de": "🇩🇪 Deutsch",
-    "es": "🇪🇸 Español",
-    "hi": "🇮🇳 हिन्दी",
-    "pt": "🇧🇷 Português",
-    "tr": "🇹🇷 Türkçe",
-    "id": "🇮🇩 Bahasa Indonesia",
-    "fa": "🇮🇷 فارسی",
-    "bn": "🇧🇩 বাংলা",
-    "ur": "🇵🇰 اردو",
-    "vi": "🇻🇳 Tiếng Việt",
-    "zh": "🇨🇳 中文",
-}
-
-# Regex to match Telegram custom emoji tags:  <tg-emoji emoji-id="NNNNN">...</tg-emoji>
-# or the MTProto representation used by Telethon in markdown: 👾[NNN]
-_PREM_EMOJI_RE = re.compile(
-    r'(<tg-emoji[^>]*>.*?</tg-emoji>)',
-    re.DOTALL | re.IGNORECASE
-)
-
-
-def _extract_premium_emojis(text: str) -> tuple[str, dict]:
-    """
-    Replace premium emoji tags with numeric placeholders so they survive translation.
-    Returns: (placeholder_text, {placeholder: original_tag})
-    """
-    mapping: dict[str, str] = {}
-    counter = [0]
-
-    def replace(m):
-        placeholder = f"__PE{counter[0]}__"
-        mapping[placeholder] = m.group(0)
-        counter[0] += 1
-        return placeholder
-
-    cleaned = _PREM_EMOJI_RE.sub(replace, text)
-    return cleaned, mapping
-
-
-def _restore_premium_emojis(text: str, mapping: dict) -> str:
-    for placeholder, original in mapping.items():
-        text = text.replace(placeholder, original)
-    return text
+SUPPORTED_LANGUAGES: dict[str, str] = dict(i18n.LANG_LABELS)
 
 
 async def translate_text(text: str, target_lang: str, source_lang: str = "auto") -> str:
-    """
-    Translate text using Google Translate's public endpoint.
-    Premium emoji tags are preserved exactly — not sent to Google.
-    """
+    """Translate free-form text. Raises if nothing could be translated."""
     if not text or not text.strip():
         return text
-
-    placeholder_text, emoji_map = _extract_premium_emojis(text)
-
-    # Google Translate unofficial single-request endpoint
-    url    = "https://translate.googleapis.com/translate_a/single"
-    params = {
-        "client": "gtx",
-        "sl":     source_lang,
-        "tl":     target_lang,
-        "dt":     "t",
-        "q":      placeholder_text,
-    }
-
-    try:
-        async with httpx.AsyncClient(timeout=15) as client:
-            resp = await client.get(url, params=params)
-            resp.raise_for_status()
-            data = resp.json()
-
-        # Response structure: [[["translated", "original", ...], ...], ...]
-        translated_parts = data[0]
-        translated_text  = "".join(
-            part[0] for part in translated_parts if part and part[0]
-        )
-    except Exception as e:
-        logger.error(f"translate_text error ({target_lang}): {e}")
-        raise
-
-    return _restore_premium_emojis(translated_text, emoji_map)
+    code = (target_lang or "").strip().lower()
+    if code not in i18n.LANGUAGES:                       # allow names like "Spanish"
+        by_name = {v[1].lower(): c for c, v in i18n.LANGUAGES.items()}
+        code = by_name.get(code, by_name.get(code.split()[0], code)) if code else code
+    if code not in i18n.LANGUAGES:
+        raise ValueError(f"Unsupported language: {target_lang}")
+    out = await i18n.translate_free(text, code)
+    if out == text and code != "en" and any(c.isalpha() for c in text):
+        raise RuntimeError("translation service is busy, please try again in a minute")
+    return out
 
 
-async def translate_to_all_languages(
-    text: str,
-    languages: list[str] | None = None,
-    source_lang: str = "auto",
-) -> dict[str, str]:
-    """
-    Translate text into all (or selected) supported languages.
-    Returns {lang_code: translated_text}.
-    """
-    targets = languages or list(SUPPORTED_LANGUAGES.keys())
+async def translate_to_all_languages(text: str, languages: list[str] | None = None,
+                                     source_lang: str = "auto") -> dict[str, str]:
+    """{lang: translated text}; a language that fails keeps the original text."""
+    targets = languages or [c for c in i18n.LANGUAGES if c != i18n.SOURCE_LANG]
     results: dict[str, str] = {}
     for lang in targets:
         try:
             results[lang] = await translate_text(text, lang, source_lang)
         except Exception as e:
             logger.warning(f"Translation to {lang} failed: {e}")
-            results[lang] = text  # fallback: original text
-        await asyncio.sleep(0.3)  # polite rate-limiting
+            results[lang] = text
     return results

@@ -27,6 +27,8 @@ from campaign_tasks import task_registry
 from utils.link_parser import normalize_group_list, group_key
 from utils import wizard_guard
 from handlers import campaign as base          # reuse helpers of the normal wizard
+from utils.raw_zone import raw
+from utils import ui
 
 logger = logging.getLogger("handlers.multi_campaign")
 router = Router()
@@ -90,14 +92,21 @@ async def start_multi(msg: types.Message, state: FSMContext, uid: int):
         return await msg.answer(f"❌ <b>Campaign limit reached ({count}/{base._slots(limit)})!</b>\n\nUpgrade to Premium.")
     limits = await get_user_limits(uid)
     await state.clear()
-    await state.update_data(_uid=uid, messages=[], max_msgs=limits["max_messages"])
-    await state.set_state(MultiCampaignWizard.name)
+    await state.update_data(_uid=uid, messages=[], max_msgs=limits["max_messages"],
+                            selected_phones=[], all_accounts=accounts)
+    await state.set_state(MultiCampaignWizard.accounts)
     await msg.answer(
         "🎲 <b>Multi-Message Campaign</b>\n\n"
         f"Add up to <b>{limits['max_messages']}</b> different messages. Each group receives one of them "
         "<b>at random</b>, so your ads look different in every group.\n\n"
-        "Step 1 — Enter a name for this campaign:\n"
-        "<i>/cancel to stop · expires after 5 minutes of inactivity</i>")
+        "Step 1 — Choose the <b>accounts</b> to send from:\n"
+        "<i>/cancel to stop · expires after 5 minutes of inactivity</i>",
+        reply_markup=base.account_picker_keyboard(accounts, []))
+
+
+async def _ask_name(msg, state: FSMContext):
+    await state.set_state(MultiCampaignWizard.name)
+    await msg.answer("Step 2 — Enter a <b>name</b> for this campaign:")
 
 
 @router.callback_query(F.data == "camp_multi")
@@ -127,12 +136,16 @@ async def _ask_text(msg, state: FSMContext):
     data = await state.get_data()
     n, cap = len(data["messages"]) + 1, data["max_msgs"]
     await state.set_state(MultiCampaignWizard.msg_text)
-    await msg.answer(f"✉️ <b>Message {n}/{cap}</b> — send the text:\n(HTML: <b>bold</b>, <i>italic</i>, <code>code</code>, premium emojis kept)")
+    await msg.answer(f"✉️ <b>Message {n}/{cap}</b> — send the text exactly as you want it posted:\n"
+                     "<i>Formatting and ✨ premium emojis are kept automatically - no codes needed.</i>")
 
 
 @router.message(MultiCampaignWizard.msg_text)
 async def step_text(msg: types.Message, state: FSMContext):
-    await state.update_data(cur_text=msg.html_text or msg.text or "")
+    text = base.capture_html(msg)
+    if not text:
+        return await msg.answer("⚠️ Please send the message text.")
+    await state.update_data(cur_text=text)
     await state.set_state(MultiCampaignWizard.msg_media)
     await msg.answer("Attach <b>photo / video / GIF / sticker</b> for this message, or skip:",
                      reply_markup=_kb([("⏭️ Skip Media", "mm_media_skip")]))
@@ -226,8 +239,11 @@ async def btn_skip(call: types.CallbackQuery, state: FSMContext):
 
 @router.message(MultiCampaignWizard.buttons)
 async def step_buttons(msg: types.Message, state: FSMContext):
-    raw = (msg.text or "").strip()
-    parsed = [] if raw.lower() == "skip" else base.parse_buttons(raw)
+    raw_txt = (msg.text or "").strip()
+    parsed = [] if raw_txt.lower() == "skip" else base.parse_buttons(raw_txt)
+    if raw_txt.lower() != "skip" and not parsed:
+        return await msg.answer("⚠️ I couldn't read any button. Use <code>Button Text | https://url</code> "
+                                "(one per line) or tap Skip.")
     await state.update_data(buttons=parsed)
     if parsed:
         await msg.answer(f"✅ {len(parsed)} button(s) saved.")
@@ -254,10 +270,12 @@ async def group_type(call: types.CallbackQuery, state: FSMContext):
     gtype = call.data.split("_", 1)[1]
     data = await state.get_data()
     uid = data["_uid"]
-    accounts = await get_user_accounts(uid)
-    if not accounts:
+    all_accs = await get_user_accounts(uid)
+    if not all_accs:
         await call.message.answer("❌ No accounts linked."); await state.clear(); return
-    await state.update_data(group_type=gtype, selected_phones=[a["phone"] for a in accounts], all_accounts=accounts)
+    chosen = set(data.get("selected_phones") or [])
+    accounts = [a for a in all_accs if not chosen or a["phone"] in chosen]      # accounts picked at step 1
+    await state.update_data(group_type=gtype, all_accounts=all_accs)
     if gtype == "custom":
         await state.set_state(MultiCampaignWizard.groups)
         await call.message.answer("Enter group usernames or links (comma/newline):\n"
@@ -283,13 +301,15 @@ async def step_groups(msg: types.Message, state: FSMContext):
         return await msg.answer("⚠️ No valid group found. Send @usernames, t.me links or invite links.")
     if rejected:
         await msg.answer("⚠️ Ignored: " + ", ".join(f"<code>{r[:30]}</code>" for r in rejected[:5]))
-    await state.update_data(groups=groups)
+    data = await state.get_data()
+    phones = data.get("selected_phones") or [a["phone"] for a in data.get("all_accounts", [])]
+    await state.update_data(groups=groups, per_account_groups={p: groups for p in phones})
     await _ask_exclude(msg, state)
 
 
 async def _ask_exclude(msg, state: FSMContext):
     if not await get_setting("exclude_groups_enabled", True):
-        return await _ask_accounts(msg, state)
+        return await _ask_delays(msg, state)
     await state.set_state(MultiCampaignWizard.exclude_groups)
     await msg.answer("<b>Exclude groups</b> (optional) — send usernames/links to skip, or tap Skip:",
                      reply_markup=_kb([("⏭️ Skip — No Exclusions", "mm_ex_skip")]))
@@ -298,7 +318,7 @@ async def _ask_exclude(msg, state: FSMContext):
 @router.callback_query(F.data == "mm_ex_skip", MultiCampaignWizard.exclude_groups)
 async def ex_skip(call: types.CallbackQuery, state: FSMContext):
     await call.answer()
-    await _ask_accounts(call.message, state)
+    await _ask_delays(call.message, state)
 
 
 @router.message(MultiCampaignWizard.exclude_groups)
@@ -311,15 +331,12 @@ async def step_exclude(msg: types.Message, state: FSMContext):
     per = {p: [g for g in gs if group_key(g) not in keys] for p, gs in data.get("per_account_groups", {}).items()}
     await state.update_data(groups=kept, per_account_groups=per)
     await msg.answer(f"✅ {len(groups) - len(kept)} excluded, {len(kept)} remaining.")
-    await _ask_accounts(msg, state)
+    await _ask_delays(msg, state)
 
 
-async def _ask_accounts(msg, state: FSMContext):
-    data = await state.get_data()
-    accounts = data.get("all_accounts") or await get_user_accounts(data["_uid"])
-    await state.update_data(selected_phones=[], all_accounts=accounts)
-    await state.set_state(MultiCampaignWizard.accounts)
-    await msg.answer("Choose accounts to send from:", reply_markup=base.account_picker_keyboard(accounts, []))
+async def _ask_delays(msg, state: FSMContext):
+    await state.set_state(MultiCampaignWizard.delay_groups)
+    await msg.answer("Delay between groups (seconds):")
 
 
 @router.callback_query(F.data.startswith("acc_toggle:"), MultiCampaignWizard.accounts)
@@ -335,10 +352,12 @@ async def acc_toggle(call: types.CallbackQuery, state: FSMContext):
 
 
 async def _accounts_done(call, state, used: str):
-    await state.update_data(accounts_used=used)
-    await state.set_state(MultiCampaignWizard.delay_groups)
-    try: await call.message.edit_text("Delay between groups (seconds):")
-    except Exception: await call.message.answer("Delay between groups (seconds):")
+    data = await state.get_data()
+    update = {"accounts_used": used}
+    if used == "/all":
+        update["selected_phones"] = [a["phone"] for a in data.get("all_accounts", [])]
+    await state.update_data(**update)
+    await _ask_name(call.message, state)
 
 
 @router.callback_query(F.data == "acc_all", MultiCampaignWizard.accounts)
@@ -403,7 +422,10 @@ async def ar_skip(call: types.CallbackQuery, state: FSMContext):
 
 @router.message(MultiCampaignWizard.auto_reply)
 async def ar_text(msg: types.Message, state: FSMContext):
-    await state.update_data(auto_reply_message=msg.text.strip(), auto_reply_enabled=True)
+    text = base.capture_html(msg)
+    if not text:
+        return await msg.answer("⚠️ Send the auto-reply text, or tap Skip.")
+    await state.update_data(auto_reply_message=text, auto_reply_enabled=True)
     await msg.answer("✅ Auto-reply saved!")
     await _finish(msg, state)
 
@@ -434,9 +456,10 @@ async def _finish(msg, state: FSMContext):
     if kb:
         await msg.answer("🎨 Button preview:", reply_markup=kb)
     await msg.answer(
-        f"✅ <b>Multi-message campaign '{data['name']}' launched!</b>\n\n"
+        f"✅ <b>Multi-message campaign '{raw(ui.esc(data['name']))}' launched!</b>\n\n"
         f"🎲 {len(messages)} message(s) rotated randomly\n"
-        f"📋 {len(groups)} groups | {'once' if ri == 0 else f'every {ri}s'}")
+        f"📋 {len(groups)} groups | {'once' if ri == 0 else f'every {ri}s'}",
+        reply_markup=base.launched_keyboard(cid))
     task = asyncio.create_task(schedule_campaign(str(cid)))
     task_registry.register(str(cid), task)
     await state.clear()

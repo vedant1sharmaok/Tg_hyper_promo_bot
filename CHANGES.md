@@ -68,3 +68,13 @@ Brand renamed to **Falcron Ads**.
 - Plain-form fallback now also covers buttons when premium is OFF (a rejected button colour/icon can no longer block a keyboard).
 - Removed the 🔓 mapping (it showed as a closed lock). Settings page no longer double-answers the callback.
 - Tests added for all of the above (56 pass).
+
+---
+# Round 3 - start crash, translation, campaign flow, limits
+- **/start crash fixed**: `ui.quote(expandable=True)` wrote `</blockquote expandable>`. New `utils/html_safe.py` repairs any bad HTML at send time (unclosed/stray/unknown tags, raw `<` `&`, `{e}` error texts) and, as a last resort, sends plain text - a message can no longer fail on formatting.
+- **Translation (services/i18n.py)**: every message, button, menu and toast is translated for the reader automatically in the outgoing layer. Emoji (normal + premium), tags, `<code>`, links, @mentions, /commands and numbers are protected and never sent to a provider. Cache: memory + MongoDB `i18n_cache` (each text translated once, ever). Providers: LLM (`I18N_LLM_API_KEY`) -> Google Cloud (`GOOGLE_TRANSLATE_API_KEY`) -> free Google endpoint, with circuit breaker, token validation/repair and English fallback. After a deploy `warmup()` pre-translates `locales/ui_strings.json` (regenerate with `python tools/extract_strings.py`). Admin: `/i18n_status`, `/i18n_status warmup`. Languages: en, zh, ar, id, ru, hi, es, fr, de, pt, tr, fa, bn, ur, vi. New users get their Telegram language pre-selected. Fixed: language was saved to the wrong field and never applied.
+- **User content is never touched** (`utils/raw_zone.raw()`): previews / fetched posts / campaign names keep their own emoji and words. This fixes the broken "Post fetched" preview and the wrong emoji in campaign previews.
+- **Campaign wizards** (text, forward-post, multi): accounts are chosen FIRST; groups are fetched from those accounts. Premium emoji + formatting are captured automatically from what the user sends (no ids). Auto-reply keeps them too.
+- **After launch**: buttons Edit Campaign / My Campaigns. **New edit menu** with one button per option (name, text, media, URL buttons, groups, delay groups, delay messages, repeat, auto-reply); the old "3 numbers" prompt is gone.
+- **Limits**: every waiting step of the bot now has a 5-min timeout message (admin steps 10 min) and an attempt limit (5 no-progress inputs in a row cancels the step, warning from the 3rd).
+- ✨ (6311806873603416281) added; Analytics uses it.

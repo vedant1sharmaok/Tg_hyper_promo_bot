@@ -85,14 +85,7 @@ async def _send_splash(msg_or_call, uid, bot):
         "splash_caption",
         SPLASH_DEFAULT
     )
-    # Item 7: translate splash caption to user's language preference
-    try:
-        user_doc = await users_col.find_one({"telegram_id": uid}, {"language": 1})
-        user_lang = (user_doc or {}).get("language", "en")
-        if user_lang and user_lang != "en":
-            splash_caption = await auto_translate(splash_caption, user_lang)
-    except Exception:
-        pass
+    # translation into the reader's language is done centrally by utils/tg_ui_layer.py
     media_doc = await welcome_media_col.find_one({"type": "splash"})
 
     updates_url  = await get_setting("splash_updates_url", "")
@@ -208,7 +201,7 @@ async def send_main_menu(msg_or_call, uid, bot):
             SB_ROW("💬 Auto DM",       callback_data="menu_autodm",     style="primary"),
         ],
         [
-            SB_ROW("📊 Analytics",     callback_data="menu_profile",    style="primary"),
+            SB_ROW("✨ Analytics",     callback_data="menu_profile",    style="primary"),
             SB_ROW("👥 Referral",      callback_data="menu_referral",   style="primary"),
         ],
         [
@@ -257,7 +250,7 @@ async def start_cmd(msg: types.Message):
             "telegram_id": uid,
             "username":    msg.from_user.username,
             "first_name":  msg.from_user.first_name,
-            "language":    "en",
+            "language":    _i18n.lang_from_telegram(getattr(msg.from_user, "language_code", None)),
             "is_admin":    False,
             "is_premium":  False,
         })
@@ -457,85 +450,37 @@ async def cb_menu_backup(call: types.CallbackQuery):
         ui.quote("Download your account sessions. Store the file privately - it gives full access to the account.")), rows)
 
 
-# Fix 7: All supported languages with auto-translate via Google Translate web API
-_LANGUAGES = {
-    "en": "🇬🇧 English",
-    "ru": "🇷🇺 Русский",
-    "ar": "🇸🇦 العربية",
-    "fr": "🇫🇷 Français",
-    "de": "🇩🇪 Deutsch",
-    "es": "🇪🇸 Español",
-    "hi": "🇮🇳 हिन्दी",
-    "pt": "🇧🇷 Português",
-    "tr": "🇹🇷 Türkçe",
-    "id": "🇮🇩 Bahasa Indonesia",
-    "fa": "🇮🇷 فارسی",
-    "bn": "🇧🇩 বাংলা",
-    "ur": "🇵🇰 اردو",
-    "vi": "🇻🇳 Tiếng Việt",
-    "zh": "🇨🇳 中文",
-}
+# Languages come from the translation engine (services/i18n.py): every text, button and menu of the
+# bot is translated for the reader automatically by the outgoing UI layer (utils/tg_ui_layer.py).
+from services import i18n as _i18n
+
 
 @router.callback_query(F.data == "menu_language")
 async def cb_menu_language(call: types.CallbackQuery):
     await call.answer()
-    b = InlineKeyboardBuilder()
-    for code, label in _LANGUAGES.items():
-        b.row(InlineKeyboardButton(text=label, callback_data=f"lang_{code}"))
-    b.row(InlineKeyboardButton(text="🏠 Main Menu", callback_data="menu_main"))
+    current = await _i18n.get_user_lang(call.from_user.id)
+    rows, row = [], []
+    for code, label in _i18n.LANG_LABELS.items():
+        mark = "✅ " if code == current else ""
+        row.append(SB_ROW(f"{mark}{label}", callback_data=f"lang_{code}", style="success" if code == current else "primary"))
+        if len(row) == 2:
+            rows.append(row); row = []
+    if row:
+        rows.append(row)
+    rows.append([SB_ROW("🏠 Main Menu", callback_data="menu_main")])
     await show_screen(call, ui.screen("🌐", "Choose your language", "Pick how the bot talks to you",
-        ui.quote("All bot messages will be shown in your chosen language.")), kb_to_rows(b.as_markup()))
+        ui.quote("Every message, button and menu is shown in your language. Your choice is saved.")), rows)
 
 
 @router.callback_query(F.data.startswith("lang_"))
 async def set_lang(call: types.CallbackQuery):
     lang = call.data.split("_", 1)[1]
-    if lang not in _LANGUAGES:
+    if lang not in _i18n.LANGUAGES:
         await call.answer("Unknown language.", show_alert=True); return
-    await users_col.update_one(
-        {"telegram_id": call.from_user.id},
-        {"$set": {"language": lang}},
-        upsert=True
-    )
-    label = _LANGUAGES[lang]
-    await call.answer(f"✅ {label}", show_alert=True)
-
-
-async def auto_translate(text: str, target_lang: str) -> str:
-    """
-    Fix 7: Translate text to target_lang via Google Translate web API.
-    Premium emoji tags (<tg-emoji ...>) are extracted before sending to Google
-    and re-inserted afterward — they are never altered.
-    Returns original text on any error.
-    """
-    if not text or target_lang == "en":
-        return text
-    import re, httpx
-    # Extract premium emoji placeholders
-    _PE_RE = re.compile(r'(<tg-emoji[^>]*>.*?</tg-emoji>)', re.DOTALL | re.IGNORECASE)
-    mapping: dict[str, str] = {}
-    counter = [0]
-    def _replace(m):
-        ph = f"__PE{counter[0]}__"
-        mapping[ph] = m.group(0)
-        counter[0] += 1
-        return ph
-    clean_text = _PE_RE.sub(_replace, text)
-    try:
-        async with httpx.AsyncClient(timeout=10) as client:
-            resp = await client.get(
-                "https://translate.googleapis.com/translate_a/single",
-                params={"client": "gtx", "sl": "auto", "tl": target_lang, "dt": "t", "q": clean_text},
-            )
-            resp.raise_for_status()
-            data = resp.json()
-        translated = "".join(p[0] for p in data[0] if p and p[0])
-        # Restore premium emojis
-        for ph, original in mapping.items():
-            translated = translated.replace(ph, original)
-        return translated
-    except Exception:
-        return text
+    if not await _i18n.set_user_lang(call.from_user.id, lang):
+        await call.answer("⚠️ Could not save the language, please try again.", show_alert=True); return
+    await call.answer(f"✅ {_i18n.LANG_LABELS[lang]}")
+    await send_main_menu(call, call.from_user.id, call.bot)      # re-draw the dashboard in the new language
 
 
 @router.callback_query(F.data == "menu_referral")

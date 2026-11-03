@@ -49,8 +49,9 @@ def subtitle(text: str) -> str:
 
 
 def quote(text: str, expandable: bool = False) -> str:
-    tag = "blockquote expandable" if expandable else "blockquote"
-    return f"<{tag}>{text}</{tag}>"
+    # NOTE: the closing tag must be a bare </blockquote> (Telegram rejects </blockquote expandable>)
+    open_tag = "<blockquote expandable>" if expandable else "<blockquote>"
+    return f"{open_tag}{text}</blockquote>"
 
 
 def kv(label: str, value, icon: str = "▸") -> str:
@@ -111,6 +112,18 @@ def screen(icon: str, title: str, subtitle_text: str | None = None, body: str | 
     if footer:
         parts.append(f"{DIV}\n{footer}")
     return "\n\n".join(parts)
+
+
+def trim_html(text: str, limit: int = 400) -> str:
+    """Shorten HTML to ~limit characters without cutting a tag in half (open tags are closed by the
+    send-time repair in utils/html_safe.py)."""
+    text = text or ""
+    if len(text) <= limit:
+        return text
+    cut = text[:limit]
+    if cut.rfind("<") > cut.rfind(">"):            # inside a tag -> drop the partial tag
+        cut = cut[:cut.rfind("<")]
+    return cut.rstrip() + "…"
 
 
 def kb_to_rows(markup) -> list:

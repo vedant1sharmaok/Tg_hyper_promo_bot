@@ -2,6 +2,11 @@
 import asyncio, os
 import conftest  # noqa: path setup
 os.environ["BOT_IS_PREMIUM"] = "true"
+import sys, types
+try:
+    import httpx  # noqa
+except ImportError:                      # logic tests do not need the real client
+    sys.modules["httpx"] = types.ModuleType("httpx")
 
 from utils.emoji_map import EMOJI_IDS
 from utils import premium_emoji as pe
@@ -123,3 +128,52 @@ def test_plain_fallback_drops_style_and_icons():
 
 def test_unlock_emoji_not_mapped_to_closed_lock():
     assert "🔓" not in EMOJI_IDS and "🔐" in EMOJI_IDS
+
+
+# ── HTML safety net (the /start crash: </blockquote expandable>) ──────────────
+from utils.html_safe import sanitize_html, plain_text
+from utils import ui
+
+
+def test_quote_expandable_has_valid_closing_tag():
+    q = ui.quote("x", expandable=True)
+    assert q == "<blockquote expandable>x</blockquote>"
+    assert "</blockquote expandable>" not in ui.quote("y", expandable=True)
+
+
+def test_sanitize_repairs_common_breakages():
+    assert sanitize_html("<blockquote expandable>a</blockquote expandable>") == "<blockquote expandable>a</blockquote>"
+    assert sanitize_html("<b>open") == "<b>open</b>"
+    assert sanitize_html("close</b> only") == "close only"
+    assert sanitize_html("<b><i>x</b>") == "<b><i>x</i></b>"
+    assert sanitize_html("Error: <class 'KeyError'> 1 < 2 & more") == "Error: &lt;class 'KeyError'&gt; 1 &lt; 2 &amp; more"
+    assert sanitize_html("a &amp; b &lt;") == "a &amp; b &lt;"
+    assert sanitize_html('<a href="https://x.y/?a=1&b=2">l</a>') == '<a href="https://x.y/?a=1&amp;b=2">l</a>'
+    assert sanitize_html('<emoji id=123>🔥</emoji>') == '<tg-emoji emoji-id="123">🔥</tg-emoji>'
+    assert sanitize_html('<strong>x</strong>') == '<strong>x</strong>'
+    assert sanitize_html("") == ""
+
+
+def test_sanitize_is_idempotent():
+    for t in ["<b>x</b> <i>y", "<blockquote>a</blockquote expandable>", "1 < 2", '<tg-emoji emoji-id="5">✅</tg-emoji>']:
+        once = sanitize_html(t)
+        assert sanitize_html(once) == once
+
+
+def test_plain_text():
+    assert plain_text("<b>Hi</b> &amp; <i>bye</i>") == "Hi & bye"
+
+
+def test_start_screen_payload_is_valid():
+    """The exact splash text that crashed /start must now pass through unchanged-in-structure."""
+    sp = ("<b>👋 Welcome</b>\n\n" + ui.quote("Unlike <b>full</b> bots", expandable=True) + "\n\n<i>Tap <b>Dashboard</b></i>")
+    out = L.transform_payload("sendMessage", {"text": sp, "parse_mode": "HTML"}, True)["text"]
+    assert out.count("<blockquote") == out.count("</blockquote>") == 1
+
+
+def test_bare_payload_has_no_formatting():
+    p = {"text": "<b>x</b> ✅", "parse_mode": "HTML",
+         "reply_markup": {"inline_keyboard": [[{"text": "📣 A", "callback_data": "a", "style": "primary"}]]}}
+    b = L.bare_payload("sendMessage", p)
+    assert "parse_mode" not in b and b["text"] == "x ✅"
+    assert "style" not in b["reply_markup"]["inline_keyboard"][0][0]

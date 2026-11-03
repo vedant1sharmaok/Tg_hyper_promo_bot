@@ -29,46 +29,6 @@ class TranslationStates(StatesGroup):
     editing_single_translation = State()
 
 
-# ── User language preference ──────────────────────────────────────────────────
-
-@router.callback_query(F.data == "menu_language")
-async def cb_menu_language(call: types.CallbackQuery):
-    await call.answer()
-    b = InlineKeyboardBuilder()
-    for code, label in SUPPORTED_LANGUAGES.items():
-        b.row(InlineKeyboardButton(text=label, callback_data=f"set_lang:{code}"))
-    b.row(InlineKeyboardButton(text="🏠 Main Menu", callback_data="menu_main"))
-    await call.message.answer(
-        "🌐 <b>Choose your language</b>\n\nThis sets the language for bot messages.\n"
-        "Your preference is saved and applied across sessions.",
-        reply_markup=b.as_markup()
-    )
-
-
-@router.callback_query(F.data.startswith("set_lang:"))
-async def cb_set_language(call: types.CallbackQuery):
-    lang = call.data.split(":")[1]
-    if lang not in SUPPORTED_LANGUAGES:
-        await call.answer("Unknown language.", show_alert=True); return
-    await users_col.update_one(
-        {"uid": call.from_user.id},
-        {"$set": {"language": lang}},
-        upsert=True
-    )
-    label = SUPPORTED_LANGUAGES[lang]
-    await call.answer(f"✅ Language set to {label}", show_alert=True)
-    b = InlineKeyboardBuilder()
-    b.row(InlineKeyboardButton(text="🏠 Main Menu", callback_data="menu_main"))
-    try:
-        await call.message.edit_text(
-            f"✅ Language set to <b>{label}</b>.", reply_markup=b.as_markup()
-        )
-    except Exception:
-        await call.message.answer(
-            f"✅ Language set to <b>{label}</b>.", reply_markup=b.as_markup()
-        )
-
-
 # ── Admin: translate campaign message ─────────────────────────────────────────
 
 @router.callback_query(F.data == "adm_translate_message")

@@ -42,6 +42,8 @@ dp  = Dispatcher(storage=MemoryStorage())
 from utils.tg_ui_layer import install_aiogram_layer, install_httpx_layer
 install_aiogram_layer(bot)
 install_httpx_layer()
+from utils.tg_ui_layer import make_lang_middleware
+dp.update.outer_middleware(make_lang_middleware())     # whose language replies / toasts must use
 
 # ── Item 10: Ban check middleware ─────────────────────────────────────────────
 
@@ -178,6 +180,16 @@ async def lifespan(app: FastAPI):
             logger.warning(f"set_bot_commands failed ({e})")
 
         asyncio.create_task(run_polling())
+        try:
+            from services import i18n
+            await i18n.ensure_indexes()
+            if os.getenv("I18N_WARMUP", "1") != "0":
+                async def _warm():
+                    await asyncio.sleep(45)            # let the bot settle first
+                    await i18n.warmup()
+                asyncio.create_task(_warm())           # pre-translate every static text after a deploy
+        except Exception as e:
+            logger.warning(f"translation warm-up not started: {e}")
         from services.db_backup import backup_loop
         from services.log_maintenance import cleanup_loop as local_log_cleanup_loop
         asyncio.create_task(backup_loop(bot))                  # DB backup to channel (interval from admin panel)
@@ -329,25 +341,30 @@ class SystemLockMiddleware(BaseMiddleware):
 dp.update.outer_middleware(SystemLockMiddleware())
 
 
-class TranslationMiddleware(BaseMiddleware):
-    """
-    Item 7: Intercepts every outgoing bot message and translates it to the
-    user's stored language preference. English (default) is a no-op.
-    Premium emojis in the text are extracted before translation and
-    re-inserted after — they are never sent to Google.
-    Skips translation for messages that are purely media (no text).
-    """
-    async def __call__(self, handler, event, data):
-        result = await handler(event, data)
-        return result
+# Translation: every outgoing message / button / toast is translated for the reader by the outgoing
+# UI layer (utils/tg_ui_layer.py + services/i18n.py), installed above. Nothing to do per handler.
 
 
-# Note: outgoing translation is handled per-send via the auto_translate()
-# helper in user.py. Middleware intercept of outgoing sends is not supported
-# in aiogram 3.x (only incoming updates can be intercepted).
-# The language preference is stored and available via users_col for any
-# handler that wants to call auto_translate() before answering.
-# High-value entry points (welcome, main menu) are the right place to add it.
+@dp.message(Command("i18n_status"))
+async def cmd_i18n_status(msg: types.Message):
+    """Admin: translation coverage + provider state. /i18n_status warmup  -> start the pre-translation now."""
+    from config import ADMINS as admin_ids
+    if msg.from_user.id not in admin_ids:
+        return
+    from services import i18n
+    if (msg.text or "").strip().lower().endswith("warmup"):
+        asyncio.create_task(i18n.warmup())
+        return await msg.answer("🌐 Pre-translation started in the background.")
+    cov = await i18n.coverage()
+    w = i18n.warmup_state
+    lines = [f"{i18n.LANG_LABELS[l]}: {c}/{t}" for l, (c, t) in cov.items()]
+    provs = ", ".join(f"{p.name}{'' if p.available() else ' (paused)'}" for p in i18n._providers)
+    await msg.answer(
+        "🌐 <b>Translation status</b>\n"
+        f"Providers: {provs}\n"
+        f"Warm-up: {'running' if w['running'] else 'idle'} ({w['done']}/{w['total']}) {w['last_error']}\n"
+        f"Cache hits: mem {i18n.stats['mem_hit']} / db {i18n.stats['db_hit']}, "
+        f"translated {i18n.stats['translated']}, failed {i18n.stats['failed']}\n\n" + "\n".join(lines))
 
 
 @dp.message(Command("lock"))

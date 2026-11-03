@@ -191,7 +191,7 @@ async def _build_dashboard(uid: int, tg_user) -> tuple[str, list]:
     Q = ui.quote
     tier_label = await _get_tier_label(uid, user)
     txt = (
-        ui.header("📊", "Profile & Analytics", f"{ui.esc(name)} · <code>{uid}</code>") + "\n"
+        ui.header("✨", "Profile & Analytics", f"{ui.esc(name)} · <code>{uid}</code>") + "\n"
         f"▸ <b>Member since:</b> {since_txt}\n"
         f"▸ <b>Tier:</b> {tier_label}\n\n"
         f"<b>💎 Subscription</b>\n" + Q(f"{status_line}\n{days_line}") + "\n"

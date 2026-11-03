@@ -399,7 +399,10 @@ async def _watch_for_replies(session_str: str, group, sent_msg_id: int,
                 return
             replied_to.add(event.sender_id)
             try:
-                await watcher.send_message(group, reply_text, reply_to=event.id)
+                try:
+                    await watcher.send_message(group, reply_text, reply_to=event.id, parse_mode="html")
+                except Exception:           # old plain-text auto-replies / unparsable markup
+                    await watcher.send_message(group, reply_text, reply_to=event.id, parse_mode=None)
                 logger.info(f"[{campaign_name}] Auto-replied in @{group}")
             except Exception as e:
                 logger.warning(f"Auto-reply failed: {e}")

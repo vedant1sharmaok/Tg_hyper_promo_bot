@@ -1,7 +1,9 @@
 """
 utils/wizard_guard.py
 
-Protects the campaign-creation wizards (text / forward-post / multi-message):
+Protects the campaign-creation wizards (text / forward-post / multi-message) and, for
+timeouts and attempt limits, EVERY other step that waits for the user (admin inputs, login
+code, AI tools, import, SOS, edit-interval ... any FSM state):
 
 1. INACTIVITY TIMEOUT (5 min)
    Every time the user answers a wizard step the timer is re-armed. If nothing
@@ -21,6 +23,15 @@ Protects the campaign-creation wizards (text / forward-post / multi-message):
                                      campaigns
      • wrong content type          – a photo sent to a text-only step is rejected
                                      with a hint instead of crashing the handler
+
+3. INACTIVITY TIMEOUT FOR EVERY WAITING STEP
+   Any FSM state arms the same countdown (5 min; admin steps 10 min). When it runs out the
+   state is cleared and the user gets a "timed out" message - no step waits forever.
+
+4. ATTEMPT LIMIT (no endless "invalid input" loops)
+   If a text message leaves the state AND the collected data unchanged (the handler only
+   complained), that is a failed attempt. After MAX_ATTEMPTS in a row the step is cancelled
+   with a message. Progress (a new step, or new data) resets the counter.
 
 Register once on the dispatcher (see main.py):
 
@@ -49,6 +60,9 @@ DUP_WINDOW_CB  = 2.0          # identical button tap ignored if repeated within 
 FLOOD_WINDOW   = 5.0
 FLOOD_MAX      = 8            # events allowed per FLOOD_WINDOW
 FLOOD_NOTICE_COOLDOWN = 10.0
+MAX_ATTEMPTS = 5              # failed (no-progress) text inputs in a row before the step is cancelled
+WARN_FROM_ATTEMPT = 3         # from this attempt on, tell the user how many are left
+TIMEOUTS = {"AdminStates": 600, "ResellerStates": 600, "BackupStates": 600}   # group -> seconds (default WIZARD_TIMEOUT)
 
 # FSM state groups that are "campaign creation" wizards
 WIZARD_GROUPS = {"CampaignWizard", "LinkImportState", "MultiCampaignWizard"}
@@ -63,11 +77,27 @@ _notice_ts: dict[int, float]                    = {}
 _seen_msgs: deque                               = deque(maxlen=2000)
 _seen_set:  set                                 = set()
 _timers:    dict[int, tuple[asyncio.Task, int]] = {}      # uid -> (task, token)
+_attempts:  dict[int, tuple[str, int]]          = {}      # uid -> (state, failed attempts in a row)
 _token_counter = 0
 
 
 def is_wizard_state(raw_state: str | None) -> bool:
     return bool(raw_state) and raw_state.split(":", 1)[0] in WIZARD_GROUPS
+
+
+def _timeout_for(raw_state: str | None) -> float:
+    group = (raw_state or "").split(":", 1)[0]
+    return TIMEOUTS.get(group, WIZARD_TIMEOUT)
+
+
+async def _fingerprint(state) -> str:
+    """Stable summary of the FSM data - used to tell "progress" from "same input rejected"."""
+    try:
+        import json
+        data = await state.get_data()
+        return json.dumps(data, sort_keys=True, default=str)
+    except Exception:
+        return ""
 
 
 def _is_media_step(raw_state: str) -> bool:
@@ -113,25 +143,33 @@ def arm(uid: int, chat_id: int, bot, state: FSMContext):
 
     async def _expire():
         try:
-            await asyncio.sleep(WIZARD_TIMEOUT)
+            raw0 = await state.get_state()
+            limit = _timeout_for(raw0)
+            await asyncio.sleep(limit)
             entry = _timers.get(uid)
             if not entry or entry[1] != token:
                 return                                  # re-armed / disarmed meanwhile
             _timers.pop(uid, None)
             raw = await state.get_state()
-            if not is_wizard_state(raw):
+            if not raw:
                 return
             await state.clear()
             _last_seen.pop(uid, None)
+            _attempts.pop(uid, None)
+            mins = max(1, int(limit // 60)) if limit >= 60 else limit
+            unit = "minutes" if limit >= 60 else "seconds"
             try:
-                await bot.send_message(
-                    chat_id,
-                    "⌛ <b>Campaign creation timed out</b>\n\n"
-                    f"No response for {WIZARD_TIMEOUT // 60} minutes, so the setup was cancelled "
-                    "and nothing was saved.\n"
-                    "Start again from <b>📣 Campaigns</b> whenever you're ready.",
-                    reply_markup=_main_menu_kb(),
-                )
+                if is_wizard_state(raw):
+                    text = ("⌛ <b>Campaign creation timed out</b>\n\n"
+                            f"No response for {mins} {unit}, so the setup was cancelled "
+                            "and nothing was saved.\n"
+                            "Start again from <b>📣 Campaigns</b> whenever you're ready.")
+                else:
+                    text = ("⌛ <b>Request timed out</b>\n\n"
+                            f"No response for {mins} {unit}, so the previous step was cancelled "
+                            "and nothing was changed.\n"
+                            "Open the menu and start again whenever you're ready.")
+                await bot.send_message(chat_id, text, reply_markup=_main_menu_kb())
             except Exception as e:                      # user blocked bot etc.
                 logger.debug(f"timeout notice failed for {uid}: {e}")
             logger.info(f"wizard timeout: cleared state for user {uid} (was {raw})")
@@ -191,18 +229,25 @@ class WizardGuardMiddleware(BaseMiddleware):
         chat_id = chat.id if chat else uid
         bot = data.get("bot") or event.bot
 
-        # ── not inside a wizard: just let the handler run; it may START one ──
-        if not is_wizard_state(raw):
+        # ── no state at all: let the handler run; it may START a waiting step ──
+        if not raw:
             result = await handler(event, data)
             new_raw = await state.get_state()
-            if is_wizard_state(new_raw):
-                arm(uid, chat_id, bot, state)           # wizard just started
+            if new_raw:
+                arm(uid, chat_id, bot, state)           # a step that waits for the user just started
+            return result
+
+        # ── a non-wizard waiting step (admin input, OTP, AI tools ...): timeout + attempt limit only ──
+        if not is_wizard_state(raw):
+            before = await _fingerprint(state) if isinstance(event, Message) else None
+            result = await handler(event, data)
+            await _after_handler(event, uid, chat_id, bot, state, raw, before)
             return result
 
         # ── inside a wizard ──────────────────────────────────────────────────
         # (a) stale wizard (timer lost, e.g. after restart of the task) → expire
         last = _last_seen.get(uid)
-        if last is not None and time.monotonic() - last > WIZARD_TIMEOUT + 5:
+        if last is not None and time.monotonic() - last > _timeout_for(raw) + 5:
             disarm(uid)
             await state.clear()
             _last_seen.pop(uid, None)
@@ -261,20 +306,56 @@ class WizardGuardMiddleware(BaseMiddleware):
                     except Exception: pass
                 return None
             _last_seen[uid] = time.monotonic()
+            before = await _fingerprint(state) if isinstance(event, Message) else None
             try:
                 result = await handler(event, data)
             finally:
-                new_raw = await state.get_state()
-                if is_wizard_state(new_raw):
-                    arm(uid, chat_id, bot, state)       # user is active → restart 5-min clock
-                else:
-                    disarm(uid)
-                    _last_seen.pop(uid, None)
+                await _after_handler(event, uid, chat_id, bot, state, raw, before)
             return result
+
+
+async def _after_handler(event, uid: int, chat_id: int, bot, state, raw: str, before: str | None):
+    """Re-arm the timeout and apply the attempt limit once a step handler has run."""
+    new_raw = await state.get_state()
+    if not new_raw:
+        disarm(uid)
+        _last_seen.pop(uid, None)
+        _attempts.pop(uid, None)
+        return
+    arm(uid, chat_id, bot, state)                       # user is active → restart the clock
+    if not before or new_raw != raw:                    # callbacks / unknown data / moved to another step = progress
+        _attempts.pop(uid, None)
+        return
+    if await _fingerprint(state) != before:             # data changed = progress
+        _attempts.pop(uid, None)
+        return
+    prev_state, n = _attempts.get(uid, (raw, 0))
+    n = n + 1 if prev_state == raw else 1
+    _attempts[uid] = (raw, n)
+    if n >= MAX_ATTEMPTS:
+        await state.clear()
+        disarm(uid)
+        _last_seen.pop(uid, None)
+        _attempts.pop(uid, None)
+        try:
+            await bot.send_message(
+                chat_id,
+                f"🛑 <b>Too many invalid attempts</b>\n\nThis step was cancelled after {MAX_ATTEMPTS} wrong "
+                "inputs in a row, and nothing was changed.\nOpen the menu and start again.",
+                reply_markup=_main_menu_kb())
+        except Exception as e:
+            logger.debug(f"attempt-limit notice failed for {uid}: {e}")
+        logger.info(f"attempt limit: cleared state for user {uid} (was {raw})")
+    elif n >= WARN_FROM_ATTEMPT:
+        left = MAX_ATTEMPTS - n
+        try:
+            await event.answer(f"⚠️ Invalid input - {left} attempt(s) left. Send /cancel to stop.")
+        except Exception:
+            pass
 
 
 def reset_user(uid: int):
     """Forget everything we know about a user (called on /cancel and on wizard completion)."""
     disarm(uid)
-    for d in (_last_seen, _last_sig, _events, _notice_ts):
+    for d in (_last_seen, _last_sig, _events, _notice_ts, _attempts):
         d.pop(uid, None)

@@ -108,3 +108,42 @@ def test_non_wizard_state_untouched():
         for _ in range(30): await call(FakeState("LoginState:waiting_for_otp"), Cb("otp_1"), h)
         assert len(hits) == 30
     run(go())
+
+
+# ── attempt limit + timeout for ANY waiting step ──────────────────────────────
+class DataState(FakeState):
+    def __init__(self, s, data=None): super().__init__(s); self.d = data or {}
+    async def get_data(self): return dict(self.d)
+    async def update_data(self, **kw): self.d.update(kw)
+
+def test_attempt_limit_cancels_endless_rejections():
+    async def go():
+        st, bot = DataState("EditIntervalState:waiting_values", {"_edit_cid": "x"}), Bot()
+        async def h(ev, d): await ev.answer("⚠️ Send exactly 3 numbers")      # rejects, no progress
+        msgs = [Msg(f"Hi {i}") for i in range(wg.MAX_ATTEMPTS)]
+        for m in msgs:
+            await call(st, m, h, bot)
+        assert st.s is None and any("Too many invalid attempts" in t for t in bot.sent)
+        assert any("attempt(s) left" in a for m in msgs for a in m.answers)      # warned before the cut-off
+    run(go())
+
+def test_progress_resets_attempts():
+    async def go():
+        st, bot = DataState("AdminStates:waiting_value"), Bot()
+        n = {"i": 0}
+        async def h(ev, d):
+            n["i"] += 1
+            if n["i"] % 3 == 0: st.d["value"] = n["i"]          # every 3rd input is accepted (data changes)
+        for i in range(12): await call(st, Msg(f"x{i}"), h, bot)
+        assert st.s is not None
+    run(go())
+
+def test_any_state_times_out(monkeypatch):
+    monkeypatch.setattr(wg, "WIZARD_TIMEOUT", 0.2)
+    async def go():
+        st, bot = DataState("AIStates:waiting_for_topic"), Bot()
+        async def h(ev, d): return "ok"
+        await call(st, Msg("hello"), h, bot)
+        await asyncio.sleep(0.5)
+        assert st.s is None and any("timed out" in t for t in bot.sent)
+    run(go())
