@@ -67,6 +67,95 @@ async def get_bot_username_auto(bot) -> str:
         logger.warning(f"Could not fetch bot username: {e}")
         return ""
 
+# ── Terms of Service & Privacy Policy page ────────────────────────────────────
+# Shown AFTER the force-join page and BEFORE the splash/dashboard. The user must tap Accept.
+# Links, custom text, on/off and "ask everyone again" are managed in Admin ▸ 📜 Terms & Privacy.
+
+TOS_DEFAULT = (
+    "<b>📜 Terms of Service &amp; Privacy Policy</b>\n"
+    "<i>One last step before your dashboard</i>\n\n"
+    "Before you use <b>{brand}</b>, please read our {terms} and {privacy}.\n\n"
+    "<blockquote>By tapping <b>Accept</b> you confirm that:\n"
+    "• you are responsible for the accounts you link and for the ads you send,\n"
+    "• you will not use the bot for spam, scams or anything illegal,\n"
+    "• your linked sessions are used only to run your campaigns and auto-replies, and you can remove them any time,\n"
+    "• Telegram may limit accounts that break its rules - that risk is yours.</blockquote>\n\n"
+    "<i>Tap <b>Accept &amp; Continue</b> to open your dashboard.</i>"
+)
+
+
+def _truthy(v, default=True) -> bool:
+    if v is None or v == "":
+        return default
+    return str(v).strip().lower() not in ("0", "false", "no", "off")
+
+
+async def tos_version() -> int:
+    try:
+        return max(1, int(await get_setting("tos_version", 1) or 1))
+    except (TypeError, ValueError):
+        return 1
+
+
+async def tos_required(uid: int) -> bool:
+    """True when the page is switched on and this user has not accepted the current version."""
+    if not _truthy(await get_setting("tos_required", True)):
+        return False
+    user = await users_col.find_one({"telegram_id": uid}, {"tos_version": 1})
+    try:
+        accepted = int((user or {}).get("tos_version", 0) or 0)
+    except (TypeError, ValueError):
+        accepted = 0
+    return accepted < await tos_version()
+
+
+async def build_terms_page() -> tuple[str, list]:
+    import html as _h
+    terms_url   = (await get_setting("tos_url", "") or "").strip()
+    privacy_url = (await get_setting("privacy_url", "") or "").strip()
+    text = (await get_setting("tos_text", "") or "").strip() or TOS_DEFAULT
+
+    def link(url, label):
+        return f'<a href="{_h.escape(url, quote=True)}">{label}</a>' if url else f"<b>{label}</b>"
+
+    text = (text.replace("{terms}", link(terms_url, "Terms of Service"))
+                .replace("{privacy}", link(privacy_url, "Privacy Policy"))
+                .replace("{brand}", ui.BRAND))
+    rows = [[SB_ROW("✅ Accept & Continue", callback_data="tos_accept", style="success")]]
+    links = []
+    if terms_url:
+        links.append(SB_ROW("📄 Terms of Service", url=terms_url, style="primary"))
+    if privacy_url:
+        links.append(SB_ROW("🔒 Privacy Policy", url=privacy_url, style="primary"))
+    if links:
+        rows.append(links)
+    rows.append([SB_ROW("❌ Decline", callback_data="tos_decline", style="danger")])
+    return text, rows
+
+
+async def send_terms(msg_or_call, uid=None, bot=None):
+    text, rows = await build_terms_page()
+    chat_id = (msg_or_call.chat.id if hasattr(msg_or_call, "chat") else msg_or_call.message.chat.id)
+    tok = os.getenv("BOT_TOKEN")
+    if tok:
+        await send_styled(chat_id=chat_id, text=text, rows=rows, bot_token=tok)
+        return
+    b = InlineKeyboardBuilder()
+    for row in rows:
+        b.row(*[InlineKeyboardButton(text=x["text"], url=x.get("url"), callback_data=x.get("callback_data"))
+                for x in row])
+    target = msg_or_call if hasattr(msg_or_call, "answer") else msg_or_call.message
+    await target.answer(text, reply_markup=b.as_markup(), disable_web_page_preview=True)
+
+
+async def continue_after_force_join(msg_or_call, uid, bot):
+    """Next page after the force-join check: Terms (if not accepted yet), otherwise the splash."""
+    if await tos_required(uid):
+        await send_terms(msg_or_call, uid, bot)
+    else:
+        await _send_splash(msg_or_call, uid, bot)
+
+
 # ── Pre-Dashboard (splash) page ───────────────────────────────────────────────
 
 SPLASH_DEFAULT = (
@@ -201,7 +290,7 @@ async def send_main_menu(msg_or_call, uid, bot):
             SB_ROW("💬 Auto DM",       callback_data="menu_autodm",     style="primary"),
         ],
         [
-            SB_ROW("✨ Analytics",     callback_data="menu_profile",    style="primary"),
+            SB_ROW("📊 Analytics",     callback_data="menu_profile",    style="primary"),
             SB_ROW("👥 Referral",      callback_data="menu_referral",   style="primary"),
         ],
         [
@@ -281,7 +370,7 @@ async def start_cmd(msg: types.Message):
             await msg.answer(fj_text, reply_markup=force_join_keyboard(not_joined))
         return
 
-    await _send_splash(msg, uid, msg.bot)
+    await continue_after_force_join(msg, uid, msg.bot)
 
 
 @router.callback_query(F.data == "check_joined")
@@ -303,12 +392,40 @@ async def cb_check_joined(call: types.CallbackQuery):
         await call.message.delete()
     except Exception:
         pass
-    await _send_splash(call, uid, call.bot)
+    await continue_after_force_join(call, uid, call.bot)
+
+
+@router.callback_query(F.data == "tos_accept")
+async def cb_tos_accept(call: types.CallbackQuery):
+    import datetime
+    uid = call.from_user.id
+    await users_col.update_one(
+        {"telegram_id": uid},
+        {"$set": {"tos_version": await tos_version(), "tos_accepted_at": datetime.datetime.utcnow()}},
+        upsert=True,
+    )
+    await call.answer("✅ Thanks - terms accepted!")
+    try:
+        await call.message.delete()
+    except Exception:
+        pass
+    await _send_splash(call, uid, call.bot)          # next page: the Dashboard button
+
+
+@router.callback_query(F.data == "tos_decline")
+async def cb_tos_decline(call: types.CallbackQuery):
+    await call.answer("You need to accept the Terms of Service and Privacy Policy to use this bot.", show_alert=True)
 
 
 @router.callback_query(F.data == "menu_main")
 async def cb_menu_main(call: types.CallbackQuery):
     await call.answer()
+    if await tos_required(call.from_user.id):          # e.g. an old Dashboard button from before the terms existed
+        try:
+            await call.message.delete()
+        except Exception:
+            pass
+        return await send_terms(call, call.from_user.id, call.bot)
     await send_main_menu(call, call.from_user.id, call.bot)
 
 
@@ -860,7 +977,7 @@ async def cb_menu_help(call: types.CallbackQuery):
         + ui.quote(
             "<b>👤 Accounts</b> - add Telegram accounts via OTP or session\n"
             "<b>📣 Campaigns</b> - create, rotate and manage promotions\n"
-            "<b>💬 Auto DM</b> - reply once to every new private chat\n"
+            "<b>💬 Auto DM</b> - auto-reply to the first message of a new chat, or to every message\n"
             "<b>📊 Analytics</b> - live stats, health check and limits\n"
             "<b>👥 Referral</b> - invite friends, earn free premium\n"
             "<b>💎 Premium</b> - Stars / UPI / Crypto, higher limits"

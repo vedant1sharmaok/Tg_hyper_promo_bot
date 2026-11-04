@@ -145,14 +145,16 @@ async def build_referral_page(uid: int, bot) -> tuple[str, list]:
     Used by both the /referral command and the menu_referral callback (edit-in-place).
     """
     settings = await get_referral_settings()
-    bot_uname = await get_setting("bot_username", "")
+    # Always ask Telegram for the bot's real username - never the admin-editable
+    # "bot_username" / watermark settings (those can be stale or a different name).
+    from utils.bot_identity import get_live_bot_username
+    bot_uname = await get_live_bot_username(bot)
     if not bot_uname:
-        try:
-            me = await bot.get_me()
-            bot_uname = me.username or "mypromobot"
-            await set_setting("bot_username", bot_uname)
-        except Exception:
-            bot_uname = "mypromobot"
+        return (
+            "👥 <b>Your Referral</b>\n\n"
+            "⚠️ Could not read the bot's username from Telegram right now. Please try again in a moment.",
+            [[SB_ROW("🏠 Main Menu", callback_data="menu_main", style="primary")]],
+        )
 
     ref_doc   = await get_user_referral(uid)
     points    = ref_doc.get("points", 0)

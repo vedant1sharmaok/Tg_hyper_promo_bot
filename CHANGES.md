@@ -78,3 +78,36 @@ Brand renamed to **Falcron Ads**.
 - **After launch**: buttons Edit Campaign / My Campaigns. **New edit menu** with one button per option (name, text, media, URL buttons, groups, delay groups, delay messages, repeat, auto-reply); the old "3 numbers" prompt is gone.
 - **Limits**: every waiting step of the bot now has a 5-min timeout message (admin steps 10 min) and an attempt limit (5 no-progress inputs in a row cancels the step, warning from the 3rd).
 - ✨ (6311806873603416281) added; Analytics uses it.
+
+---
+# Review round 3
+
+- **Referral link** - the bot username is now read live from Telegram (`utils/bot_identity.py`, getMe), never from the admin "bot_username" / watermark settings. Same live fallback replaces the old hard-coded `mypromobot` placeholder in the bio tag.
+- **Campaign preview** - shows the COMPLETE text: long texts are split over several messages, media with a caption over 1024 chars is sent with the full text right below it (before, the text was cut at 900 chars for forward campaigns, and long media captions failed and the media disappeared). `utils/html_entities.split_html` keeps tags balanced across parts.
+- **Analytics button** - now "📊 Analytics" (premium emoji id 6314203594203602602); profile header uses 📊 too.
+- **Auto DM** (`services/autodm.py`)
+  - accounts flagged *inactive* were never listened on (UI showed "0 active", status stuck on "starting…"). They are now tried, and a successful connect re-activates them; only plan-frozen / session-less accounts are skipped, and the screen shows why an account isn't listening.
+  - listeners whose connection dropped are detected every 90 s and reconnected.
+  - the reply goes to the input peer carried by the incoming update; an unreadable history no longer silently blocks the reply; a failed delivery releases the "one reply per person" claim so the next message retries (before, one error burned that person for good).
+  - premium emojis: the reply is sent as real custom-emoji entities (`utils/html_entities.py`), falling back to normal emoji if the account can't use them; the Auto DM screen and Preview keep premium emoji visible (raw zone) instead of stripping them to plain emoji.
+- **Admin Bulk Join / Bulk Start** - run as background jobs with live progress + 🛑 Stop, optional gap (`@chan 20`), crash report instead of silent death, invalid link keeps the prompt open, timeouts per account, stale "inactive" flags healed. Admin "Cancel" (`adm_back`) now clears the waiting state (before, the next message you typed was swallowed by the bulk prompt).
+- **Watermark** - premium users and admins are exempt (the code said so, but applied it to everyone); settings are read live instead of from the stale snapshot in the campaign; the tag is never cut in half when the bio is long (the user's own bio text is shortened instead); 140-char limit for Premium accounts.
+- New tests: `tests/test_autodm_and_preview.py`.
+
+---
+# Auto DM: first-message / every-message replies (per account)
+- Auto DM is now a list of **replies (rules)**. Each has a mode, a message and its accounts:
+  - 👋 **First message** - answers only the first message of a brand-new chat, once per person (human-like pause + typing).
+  - ⚡ **Every message** - answers every incoming private message **instantly** (no delay), also in old chats.
+  - Accounts: all, or only the selected ones - so accounts can have different replies, or several can share one.
+  - One account can have both kinds: first contact gets the first-message reply, every later message the every-message reply.
+  - If several replies of the same kind cover an account, the one naming the account explicitly wins, then the oldest.
+- Old single-message settings keep working (read as one "first message" reply, converted when you next edit).
+- Safety for "every message": never answers your own other accounts (no reply loops), max 6 replies/minute per person, 300/hour per account, albums answered once, service messages ignored.
+- Files: `database.py` (rule helpers), `services/autodm.py`, `handlers/autodm.py`; tests in `tests/test_autodm_and_preview.py`.
+
+---
+# Terms of Service & Privacy Policy page
+- New page between **force-join** and the **splash/Dashboard** page: `/start` → force join → **Terms & Privacy (Accept)** → splash (Dashboard button) → dashboard. Accept is stored per user (`users.tos_version`, `tos_accepted_at`); Decline shows an alert. Users who never accepted (incl. existing users) are asked once, also when they press an old Dashboard/Main Menu button.
+- Admin ▸ **📜 Terms & Privacy**: set the Terms link and Privacy link (validated, `-` removes), custom page text (`{terms}` `{privacy}` `{brand}` placeholders, HTML/premium emoji kept) or restore the default, ON/OFF, 👁 preview, 🔁 "Ask everyone again" (raises the version).
+- The default wording is a starting point written for this bot - have it reviewed before relying on it legally.

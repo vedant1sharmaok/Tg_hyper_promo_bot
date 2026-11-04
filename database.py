@@ -101,7 +101,13 @@ async def get_auto_join_channels():
     return await get_setting("auto_join_channels", [])
 
 async def get_bot_username():
-    return await get_setting("bot_username", "mypromobot")
+    """Admin-set "bot_username" if there is one, otherwise the real username asked from Telegram
+    (never the old hard-coded placeholder, which ended up in users' bios)."""
+    v = await get_setting("bot_username", "")
+    if v:
+        return v
+    from utils.bot_identity import get_live_bot_username
+    return (await get_live_bot_username()) or "mypromobot"
 
 # ── Plan variables ────────────────────────────────────────────────────────────
 # 0 = unlimited for every numeric limit.  Booleans are real bools.
@@ -444,3 +450,36 @@ async def get_autodm(uid: int) -> dict:
 async def save_autodm(uid: int, **fields):
     fields["updated_at"] = datetime_utcnow()
     await autodm_col.update_one({"owner_id": uid}, {"$set": fields}, upsert=True)
+
+
+# ── Auto-DM rules ─────────────────────────────────────────────────────────────
+# A user can have several reply "rules".  Each rule = one message + a mode + the accounts it covers:
+#   mode "first" : answer only the FIRST message of a brand-new chat (once per person)
+#   mode "every" : answer EVERY incoming private message, instantly
+#   accounts     : [] = all of the user's accounts, otherwise the listed phones only
+# An account may be covered by one "first" rule AND one "every" rule.  When several rules of the same
+# mode cover an account, the one that names the account explicitly beats an "all accounts" rule,
+# then the oldest rule wins.
+
+AUTODM_MODES = ("first", "every")
+AUTODM_MAX_RULES = 20
+
+
+def autodm_rules(cfg: dict) -> list[dict]:
+    """Rules of a settings doc. Old single-message settings are read as one 'first' rule."""
+    if isinstance(cfg.get("rules"), list):
+        return [r for r in cfg["rules"] if r.get("mode") in AUTODM_MODES]
+    msg = (cfg.get("message") or "").strip()
+    if msg:
+        return [{"id": "legacy", "mode": "first", "message": msg,
+                 "accounts": list(cfg.get("accounts") or [])}]
+    return []
+
+
+def pick_autodm_rule(rules: list[dict], phone: str, mode: str):
+    """The rule that answers `mode` messages on account `phone` (or None)."""
+    cands = [r for r in rules
+             if r.get("mode") == mode and (r.get("message") or "").strip()
+             and (not r.get("accounts") or phone in r["accounts"])]
+    explicit = [r for r in cands if r.get("accounts")]
+    return (explicit or cands or [None])[0]

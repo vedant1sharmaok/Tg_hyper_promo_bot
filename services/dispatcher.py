@@ -2,6 +2,7 @@ import asyncio
 import io
 import logging
 import os
+import re
 from datetime import datetime
 from telethon import TelegramClient, events
 from telethon.sessions import StringSession
@@ -160,7 +161,9 @@ async def dispatch_campaign(campaign):
                 await set_account_active(owner_id, acc["phone"], False, "session expired")
                 continue
 
-            await _apply_account_watermark(client, campaign)
+            # watermark is for free users only - premium users and admins are exempt
+            if not is_premium and not is_admin_user:
+                await _apply_account_watermark(client, campaign)
 
             for group in acc_groups:
                 if not group:
@@ -424,7 +427,8 @@ async def _apply_account_watermark(client, campaign):
       1. If admin set watermark_remove_bio=True → clear bio entirely (remove all content).
       2. If admin set watermark_custom_bio → replace full bio with that text.
       3. Legacy: append @bot_username and @updates_channel to existing bio.
-    Premium users and owner are exempt (caller is responsible for checking).
+    Premium users and owner are exempt (the caller checks this).
+    Settings are read live (what the admin set NOW), not from the snapshot stored in the campaign.
     """
     try:
         from telethon.tl.functions.account import UpdateProfileRequest
@@ -432,11 +436,12 @@ async def _apply_account_watermark(client, campaign):
 
         remove_bio  = await get_setting("watermark_remove_bio", False)
         custom_bio  = await get_setting("watermark_custom_bio", "")
-        bot_uname   = campaign.get("watermark_bot_username",   "") or await get_setting("watermark_bot_username", "")
-        up_uname    = campaign.get("watermark_updates_channel","") or await get_setting("watermark_updates_channel", "")
+        bot_uname   = (await get_setting("watermark_bot_username", "") or "").strip().lstrip("@")
+        up_uname    = (await get_setting("watermark_updates_channel", "") or "").strip().lstrip("@")
 
         me  = await client.get_me()
         bio = me.about or ""
+        limit = 140 if getattr(me, "premium", False) else 70        # Telegram bio limit
 
         if remove_bio and not custom_bio:
             # Option: wipe the bio completely
@@ -445,28 +450,32 @@ async def _apply_account_watermark(client, campaign):
             return
 
         if custom_bio:
-            # Option: replace entire bio with admin-defined text (preserves premium emojis as-is)
-            if bio != custom_bio[:70]:
-                await client(UpdateProfileRequest(about=custom_bio[:70]))
+            # Option: replace entire bio with admin-defined text
+            if bio != custom_bio[:limit]:
+                await client(UpdateProfileRequest(about=custom_bio[:limit]))
             return
 
         # Legacy: append watermark tags to existing bio
-        if not bot_uname and not up_uname:
+        tags = [f"@{u}" for u in (bot_uname, up_uname) if u]
+        if not tags:
             return
-        new_bio = bio
-        if bot_uname and f"@{bot_uname}" not in new_bio:
-            new_bio = f"{new_bio} @{bot_uname}".strip()
-        if up_uname and f"@{up_uname}" not in new_bio:
-            new_bio = f"{new_bio} @{up_uname}".strip()
-        # Item 17: if username watermark causes overflow, drop the last name then append
-        if len(new_bio) > 70:
-            from telethon.tl.functions.account import UpdateProfileRequest as UPR
-            me_full   = await client.get_me()
-            last_name = me_full.last_name or ""
-            if last_name:
-                await client(UPR(last_name=""))  # clear last name to make space
-            new_bio = new_bio[:70]
+        missing = [t for t in tags if t.lower() not in bio.lower()]
+        if not missing:
+            return                                              # watermark already complete
+        tag_str = " ".join(tags)
+        # keep the user's own bio text, minus any partial/old tags, and make sure the watermark fits WHOLE
+        base = bio
+        for t in tags:
+            base = re.sub(re.escape(t), "", base, flags=re.I)
+        base = " ".join(base.split())
+        room = limit - len(tag_str) - 1
+        if room < len(base):
+            # Item 17: no room left -> free the "second name" (last name), then shorten the old bio part
+            if me.last_name:
+                await client(UpdateProfileRequest(last_name=""))
+            base = base[:max(room, 0)].rstrip()
+        new_bio = f"{base} {tag_str}".strip()
         if new_bio != bio:
-            await client(UpdateProfileRequest(about=new_bio[:70]))
+            await client(UpdateProfileRequest(about=new_bio[:limit]))
     except Exception as e:
         logger.warning(f"Watermark apply failed: {e}")

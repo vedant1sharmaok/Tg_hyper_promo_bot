@@ -182,7 +182,8 @@ async def _build_dashboard(uid: int, tg_user) -> tuple[str, list]:
     ref_pts   = ref_doc.get("points", 0)
     ref_count = len(ref_doc.get("referrals", []))
     adm       = await get_autodm(uid)
-    adm_state = "🟢 ON" if adm.get("enabled") and adm.get("message") else "🔴 OFF"
+    from database import autodm_rules
+    adm_state = "🟢 ON" if adm.get("enabled") and autodm_rules(adm) else "🔴 OFF"
     if not limits["auto_dm"]:
         adm_state = "🔒 not in plan"
 
@@ -191,7 +192,7 @@ async def _build_dashboard(uid: int, tg_user) -> tuple[str, list]:
     Q = ui.quote
     tier_label = await _get_tier_label(uid, user)
     txt = (
-        ui.header("✨", "Profile & Analytics", f"{ui.esc(name)} · <code>{uid}</code>") + "\n"
+        ui.header("📊", "Profile & Analytics", f"{ui.esc(name)} · <code>{uid}</code>") + "\n"
         f"▸ <b>Member since:</b> {since_txt}\n"
         f"▸ <b>Tier:</b> {tier_label}\n\n"
         f"<b>💎 Subscription</b>\n" + Q(f"{status_line}\n{days_line}") + "\n"

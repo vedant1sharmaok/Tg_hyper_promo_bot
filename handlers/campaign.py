@@ -1193,26 +1193,52 @@ async def cb_logs(call: types.CallbackQuery):
 # The campaign text is USER content: it is wrapped in raw() so the bot shows it exactly as it will be
 # posted - its own formatting and premium emojis - without the bot's own emoji style / translation.
 
+PREVIEW_CAPTION_LIMIT = 1024      # Telegram's caption limit (visible characters)
+PREVIEW_CHUNK = 3500              # HTML characters per text message (limit is 4096 visible)
+
+
+async def _answer_full_text(target, text, kb=None):
+    """Send the COMPLETE text, split over several messages when it is longer than one message.
+    The keyboard goes under the last part."""
+    from utils.html_entities import split_html
+    parts = split_html(text or "", PREVIEW_CHUNK)
+    for i, part in enumerate(parts):
+        last = i == len(parts) - 1
+        await target.answer(raw(part), parse_mode="HTML", reply_markup=kb if last else None)
+
+
 async def _send_preview_message(target, text, media_id, media_type, kb):
-    body = raw(text) if text else None
-    if media_id and media_type == "photo":
-        await target.answer_photo(media_id, caption=body, parse_mode="HTML", reply_markup=kb)
-    elif media_id and media_type == "video":
-        await target.answer_video(media_id, caption=body, parse_mode="HTML", reply_markup=kb)
-    elif media_id and media_type == "animation":
-        await target.answer_animation(media_id, caption=body, parse_mode="HTML", reply_markup=kb)
-    elif media_id and media_type == "document":
-        await target.answer_document(media_id, caption=body, parse_mode="HTML", reply_markup=kb)
-    elif media_id and media_type == "audio":
-        await target.answer_audio(media_id, caption=body, parse_mode="HTML", reply_markup=kb)
-    elif media_id and media_type == "voice":
-        await target.answer_voice(media_id, caption=body, parse_mode="HTML", reply_markup=kb)
-    elif media_id and media_type == "sticker":
+    """
+    Show the campaign exactly as it will be posted - the WHOLE text, never a cut-off version.
+    A media caption can hold only 1024 characters: a longer text is shown in full in the
+    message(s) right under the media instead of being dropped or shortened.
+    """
+    from utils.html_entities import plain_len
+    text = text or ""
+    senders = {
+        "photo": target.answer_photo, "video": target.answer_video,
+        "animation": target.answer_animation, "document": target.answer_document,
+        "audio": target.answer_audio, "voice": target.answer_voice,
+    }
+    if media_id and media_type == "sticker":
         await target.answer_sticker(media_id)
         if text:
-            await target.answer(body, parse_mode="HTML", reply_markup=kb)
+            await _answer_full_text(target, text, kb)
+        return
+    send = senders.get(media_type) if media_id else None
+    if send:
+        if text and plain_len(text) <= PREVIEW_CAPTION_LIMIT:
+            await send(media_id, caption=raw(text), parse_mode="HTML", reply_markup=kb)
+            return
+        # text too long for a caption (or none): media first, then the full text below it
+        await send(media_id, reply_markup=None if text else kb)
+        if text:
+            await _answer_full_text(target, text, kb)
+        return
+    if text:
+        await _answer_full_text(target, text, kb)
     else:
-        await target.answer(body or "(no text or media in this campaign)", parse_mode="HTML", reply_markup=kb)
+        await target.answer("(no text or media in this campaign)", reply_markup=kb)
 
 
 @router.callback_query(F.data.startswith("camp_preview:"))
@@ -1239,8 +1265,9 @@ async def cb_preview(call: types.CallbackQuery):
         if campaign.get("campaign_type") == "forward":
             await call.message.answer(
                 f"👁 <b>Preview: {raw(name)}</b>\n🔗 Forwards post "
-                f"<code>{campaign.get('forwarded_from')}/{campaign.get('forwarded_msg_id')}</code> ({media_type or 'text'})\n\n"
-                f"{raw(ui.trim_html(campaign.get('forward_text') or '', 900))}")
+                f"<code>{campaign.get('forwarded_from')}/{campaign.get('forwarded_msg_id')}</code> ({media_type or 'text'})")
+            if campaign.get("forward_text"):
+                await _answer_full_text(call.message, campaign.get("forward_text"), preview_kb)
             return
         await call.message.answer(f"👁 <b>Preview: {raw(name)}</b>")
         try:
@@ -1248,7 +1275,7 @@ async def cb_preview(call: types.CallbackQuery):
         except Exception as _pe:
             await call.message.answer(f"⚠️ Media preview error: {ui.esc(str(_pe)[:200])}")
             if text:
-                await call.message.answer(raw(text), parse_mode="HTML", reply_markup=preview_kb)
+                await _answer_full_text(call.message, text, preview_kb)
     except Exception as e:
         try: await call.message.answer(f"⚠️ Preview error: {ui.esc(str(e)[:200])}")
         except Exception: pass
