@@ -250,16 +250,22 @@ async def new_campaign_cmd(msg: types.Message, state: FSMContext, uid_override: 
             f"❌ <b>Campaign limit reached ({count}/{_slots(limit)})!</b>\n\nUpgrade to Premium."
         )
     await state.update_data(_uid=uid, selected_phones=[], all_accounts=accounts)
+    await _ask_name(msg, state, intro="📣 <b>New Campaign</b>\n\n")
+
+async def _ask_name(msg, state: FSMContext, intro: str = ""):
+    await state.set_state(CampaignWizard.name)
+    await msg.answer(f"{intro}Step 1 — Enter a <b>name</b> for this campaign:")
+
+async def _ask_accounts(msg, state: FSMContext):
+    """Step 5 - right before the groups: the groups are fetched from the accounts picked here."""
+    data = await state.get_data()
+    accounts = data.get("all_accounts") or await get_user_accounts(data.get("_uid") or msg.chat.id)
+    await state.update_data(all_accounts=accounts, selected_phones=data.get("selected_phones") or [])
     await state.set_state(CampaignWizard.accounts)
     await msg.answer(
-        "📣 <b>New Campaign</b>\n\n"
-        "Step 1 — Choose the <b>accounts</b> this campaign will send from:\n"
+        "Step 5 — Choose the <b>accounts</b> this campaign will send from:\n"
         "<i>Groups are fetched from the accounts you pick.</i>",
-        reply_markup=account_picker_keyboard(accounts, []))
-
-async def _ask_name(msg, state: FSMContext):
-    await state.set_state(CampaignWizard.name)
-    await msg.answer("Step 2 — Enter a <b>name</b> for this campaign:")
+        reply_markup=account_picker_keyboard(accounts, (data.get("selected_phones") or [])))
 
 @router.message(CampaignWizard.name)
 async def step_name(msg: types.Message, state: FSMContext):
@@ -269,7 +275,7 @@ async def step_name(msg: types.Message, state: FSMContext):
     await state.update_data(name=name)
     await state.set_state(CampaignWizard.text)
     await msg.answer(
-        "Step 3 — Send the <b>message text</b> exactly as you want it posted.\n"
+        "Step 2 — Send the <b>message text</b> exactly as you want it posted.\n"
         "<i>Bold / italic / links and ✨ premium emojis are kept automatically — just send them, "
         "no codes needed.</i>")
 
@@ -282,7 +288,7 @@ async def step_text(msg: types.Message, state: FSMContext):
     await state.set_state(CampaignWizard.buttons)
     b = InlineKeyboardBuilder()
     b.row(InlineKeyboardButton(text="⏭️ Skip Buttons", callback_data="buttons_skip"))
-    await msg.answer(f"Step 4 — {BUTTON_INSTRUCTIONS}", reply_markup=b.as_markup())
+    await msg.answer(f"Step 3 — {BUTTON_INSTRUCTIONS}", reply_markup=b.as_markup())
 
 @router.callback_query(F.data == "buttons_skip", CampaignWizard.buttons)
 async def buttons_skip_cb(call: types.CallbackQuery, state: FSMContext):
@@ -306,13 +312,13 @@ async def _ask_media(msg, state):
     await state.set_state(CampaignWizard.media)
     b = InlineKeyboardBuilder()
     b.row(InlineKeyboardButton(text="⏭️ Skip Media", callback_data="media_skip"))
-    await msg.answer("Step 5 — Attach <b>photo / video / sticker / GIF</b> or tap Skip:", reply_markup=b.as_markup())
+    await msg.answer("Step 4 — Attach <b>photo / video / sticker / GIF</b> or tap Skip:", reply_markup=b.as_markup())
 
 @router.callback_query(F.data == "media_skip", CampaignWizard.media)
 async def media_skip(call: types.CallbackQuery, state: FSMContext):
     await safe_answer(call)
     await state.update_data(media=None, media_type=None)
-    await _ask_groups(call.message, state)
+    await _ask_accounts(call.message, state)
 
 MAX_MEDIA_BYTES = 1_572_864  # 1.5 MB
 
@@ -348,7 +354,7 @@ async def step_media(msg: types.Message, state: FSMContext):
         return
     await state.update_data(media=fid, media_type=mtype)
     await msg.answer(f"✅ {mtype} saved.")
-    await _ask_groups(msg, state)
+    await _ask_accounts(msg, state)
 
 async def _ask_groups(msg, state):
     """Item 6: Group type picker — public only / private only / both / custom links."""
@@ -504,7 +510,7 @@ async def acc_all(call: types.CallbackQuery, state: FSMContext):
     await safe_answer(call, "✅ All accounts selected")
     data = await state.get_data()
     await state.update_data(accounts_used="/all", selected_phones=[a["phone"] for a in data.get("all_accounts", [])])
-    await _ask_name(call.message, state)
+    await _ask_groups(call.message, state)
 
 @router.callback_query(F.data == "acc_confirm", CampaignWizard.accounts)
 async def acc_confirm(call: types.CallbackQuery, state: FSMContext):
@@ -514,7 +520,7 @@ async def acc_confirm(call: types.CallbackQuery, state: FSMContext):
         await safe_answer(call, "⚠️ Select at least one or tap Use ALL.", alert=True); return
     await safe_answer(call, f"✅ {len(sel)} account(s) confirmed")
     await state.update_data(accounts_used=",".join(sel))
-    await _ask_name(call.message, state)
+    await _ask_groups(call.message, state)
 
 @router.message(CampaignWizard.delay_groups)
 async def step_delay_groups(msg: types.Message, state: FSMContext):
@@ -709,12 +715,21 @@ async def new_campaign_from_link(msg: types.Message, state: FSMContext, uid_over
     if not (await get_user_limits(uid))["forward_post"]:
         return await msg.answer("🔒 Forward-post campaigns aren't included in your plan.")
     await state.update_data(_uid=uid, selected_phones=[], all_accounts=accounts)
-    await state.set_state(LinkImportState.waiting_accounts)
+    await state.set_state(LinkImportState.waiting_name)
     await msg.answer(
         "🔗 <b>Forward Post Campaign</b>\n\n"
-        "Step 1 — Choose the <b>accounts</b> to use:\n"
-        "<i>The post is read with one of them and sent from them; groups are fetched per account.</i>",
-        reply_markup=account_picker_keyboard(accounts, []))
+        "Step 1 — Enter a <b>name</b> for this campaign:")
+
+async def _ask_link_accounts(msg, state: FSMContext):
+    """Step 3 - right before the groups."""
+    data = await state.get_data()
+    accounts = data.get("all_accounts") or await get_user_accounts(data.get("_uid") or msg.chat.id)
+    await state.update_data(all_accounts=accounts)
+    await state.set_state(LinkImportState.waiting_accounts)
+    await msg.answer(
+        "Step 3 — Choose the <b>accounts</b> to send from:\n"
+        "<i>The post is sent from them; groups are fetched per account.</i>",
+        reply_markup=account_picker_keyboard(accounts, data.get("selected_phones") or []))
 
 async def _ask_link_url(msg, state: FSMContext):
     await state.set_state(LinkImportState.waiting_link)
@@ -760,6 +775,7 @@ async def link_step(msg: types.Message, state: FSMContext):
         forward_caption=post["text"],
         forward_private=post["private"],
         forward_noforwards=post["noforwards"],
+        forward_account=post.get("account"),
     )
     # show the post the way it really looks (formatting + its own premium emojis); it is user content,
     # so it is protected from emoji conversion / translation
@@ -767,10 +783,9 @@ async def link_step(msg: types.Message, state: FSMContext):
     extra = "\n⚠️ This channel restricts forwarding — the post will be re-sent as a copy." if post["noforwards"] else ""
     await msg.answer(
         f"✅ <b>Post fetched</b> from <b>{raw(ui.esc(post['title']))}</b> via <code>{post['account']}</code>\n"
-        f"📎 Type: <b>{post['media_type']}</b>\n\n{raw(snippet)}{extra}\n\n"
-        "Step 3 — Enter a name for this campaign:"
+        f"📎 Type: <b>{post['media_type']}</b>\n\n{raw(snippet)}{extra}"
     )
-    await state.set_state(LinkImportState.waiting_name)
+    await _ask_link_accounts(msg, state)
 
 def _extract_file_id(m):
     if m.photo:     return m.photo[-1].file_id
@@ -795,7 +810,7 @@ async def link_name_step(msg: types.Message, state: FSMContext):
     name = await _check_name(msg, state, msg.text, uid)
     if not name: return
     await state.update_data(name=name)
-    await _ask_link_groups(msg, state)
+    await _ask_link_url(msg, state)
 
 async def _ask_link_groups(msg, state):
     """Fix 5d: Forward campaign now uses same group_type picker as regular campaigns."""
@@ -911,7 +926,7 @@ async def link_acc_all(call: types.CallbackQuery, state: FSMContext):
     accounts = data.get("all_accounts", [])
     all_phones = [a["phone"] for a in accounts]
     await state.update_data(accounts_used="/all", selected_phones=all_phones)
-    await _ask_link_url(call.message, state)
+    await _ask_link_groups(call.message, state)
 
 @router.callback_query(F.data == "acc_confirm", LinkImportState.waiting_accounts)
 async def link_acc_confirm(call: types.CallbackQuery, state: FSMContext):
@@ -920,7 +935,12 @@ async def link_acc_confirm(call: types.CallbackQuery, state: FSMContext):
     if not sel: await safe_answer(call, "⚠️ Select at least one.", alert=True); return
     await safe_answer(call, f"✅ {len(sel)} confirmed")
     await state.update_data(accounts_used=",".join(sel))
-    await _ask_link_url(call.message, state)
+    if data.get("forward_private") and data.get("forward_account") and data["forward_account"] not in sel:
+        await call.message.answer(
+            "⚠️ This post is from a <b>private channel</b> that was read with "
+            f"<code>{data['forward_account']}</code>, which you did not select. Accounts that are not "
+            "members of that channel can't send the post.")
+    await _ask_link_groups(call.message, state)
 
 async def _fetch_per_account_groups(
     msg, state: FSMContext, accounts: list,
@@ -1263,11 +1283,7 @@ async def cb_preview(call: types.CallbackQuery):
                 await _preview_one(call.message, m.get("text", ""), m.get("media_path"), m.get("media_type"), preview_kb, f"#{i}")
             return
         if campaign.get("campaign_type") == "forward":
-            await call.message.answer(
-                f"👁 <b>Preview: {raw(name)}</b>\n🔗 Forwards post "
-                f"<code>{campaign.get('forwarded_from')}/{campaign.get('forwarded_msg_id')}</code> ({media_type or 'text'})")
-            if campaign.get("forward_text"):
-                await _answer_full_text(call.message, campaign.get("forward_text"), preview_kb)
+            await _preview_forward(call, campaign, name)
             return
         await call.message.answer(f"👁 <b>Preview: {raw(name)}</b>")
         try:
@@ -1279,6 +1295,59 @@ async def cb_preview(call: types.CallbackQuery):
     except Exception as e:
         try: await call.message.answer(f"⚠️ Preview error: {ui.esc(str(e)[:200])}")
         except Exception: pass
+
+
+async def _preview_forward(call: types.CallbackQuery, campaign: dict, name: str):
+    """
+    Forward campaign preview = the ORIGINAL post, complete (media + full text, its own formatting
+    and premium emoji), under the "Forwarded from <source link>" label the groups will show.
+    The post is read live with the campaign's own accounts; if that fails the saved text is shown.
+    """
+    from aiogram.types import BufferedInputFile
+    from services.post_fetcher import fetch_post, post_link
+    from utils.link_parser import PostRef
+
+    chat, mid = campaign.get("forwarded_from"), campaign.get("forwarded_msg_id")
+    if isinstance(chat, str) and chat.lstrip("-").isdigit():
+        chat = int(chat)
+    link = post_link(chat, mid)
+    await call.message.answer(f"👁 <b>Preview: {raw(name)}</b>\n<i>Loading the original post…</i>")
+
+    post, err = None, ""
+    try:
+        used = campaign.get("accounts_used", "/all")
+        accs = await get_user_accounts(campaign["owner_id"])
+        if used and used != "/all":
+            wanted = set(str(used).split(","))
+            accs = [a for a in accs if a.get("phone") in wanted] or accs
+        ref = PostRef(chat=chat, msg_id=int(mid), private=bool(campaign.get("forward_private")))
+        post = await fetch_post(accs, ref, with_media=True)
+    except Exception as e:
+        err = str(e)[:200]
+
+    title = (post or {}).get("title") or str(chat)
+    header = (f"↪️ <b>Forwarded from</b> "
+              f'<a href="{ui.esc(link)}">{raw(ui.esc(title))}</a>')
+    await call.message.answer(header, disable_web_page_preview=True)
+
+    text = (post or {}).get("text") if post else campaign.get("forward_text") or ""
+    mtype = (post or {}).get("media_type") or campaign.get("media_type")
+    media = None
+    if post and post.get("media_bytes"):
+        media = BufferedInputFile(post["media_bytes"], filename=post.get("filename") or "media")
+    kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="🔗 Open original post", url=link)]])
+    if not post:
+        await call.message.answer(f"⚠️ Couldn't load the original post right now (<i>{ui.esc(err)}</i>). "
+                                  "Showing the text saved with the campaign.")
+    elif mtype not in ("text", None) and not media:
+        await call.message.answer(f"ℹ️ The post's {ui.esc(mtype)} is not shown in the preview "
+                                  "(too large or not previewable) - it is still forwarded as is.")
+    try:
+        await _send_preview_message(call.message, text, media, mtype if media else "text", kb)
+    except Exception as e:
+        await call.message.answer(f"⚠️ Preview error: {ui.esc(str(e)[:200])}")
+        if text:
+            await _answer_full_text(call.message, text, kb)
 
 
 # ── Edit menu (separate buttons per option) ──────────────────────────────────

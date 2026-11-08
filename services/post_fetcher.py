@@ -44,7 +44,19 @@ async def resolve_source(client: TelegramClient, chat):
         raise
 
 
-async def fetch_post(accounts: list[dict], ref: PostRef) -> dict:
+MAX_PREVIEW_MEDIA_BYTES = 20 * 1024 * 1024        # what we are willing to download just to show a preview
+
+
+def post_link(chat, msg_id) -> str:
+    """Public https://t.me/<username>/<id>, private channel https://t.me/c/<id>/<id>."""
+    c = str(chat).lstrip("@")
+    if c.lstrip("-").isdigit():
+        c = c[4:] if c.startswith("-100") else c.lstrip("-")
+        return f"https://t.me/c/{c}/{msg_id}"
+    return f"https://t.me/{c}/{msg_id}"
+
+
+async def fetch_post(accounts: list[dict], ref: PostRef, with_media: bool = False) -> dict:
     """
     Try each account until one can read the post.
     Returns dict(text, media_type, title, noforwards, account, chat, msg_id, private)
@@ -75,7 +87,17 @@ async def fetch_post(accounts: list[dict], ref: PostRef) -> dict:
                 reasons.append(f"{phone}: post not found / deleted")
                 continue
             text = tl_html.unparse(msg.raw_text or "", msg.entities or [])
+            mtype = media_type_of(msg)
+            media_bytes, filename = None, None
+            if with_media and mtype not in ("text", "other"):
+                f = getattr(msg, "file", None)
+                if (getattr(f, "size", 0) or 0) <= MAX_PREVIEW_MEDIA_BYTES:
+                    media_bytes = await asyncio.wait_for(client.download_media(msg, file=bytes), timeout=90)
+                    filename = (getattr(f, "name", None) or "media") + ("" if getattr(f, "name", None) else (getattr(f, "ext", "") or ""))
             return {
+                "media_bytes": media_bytes,
+                "filename":    filename,
+                "link":        post_link(ref.chat, ref.msg_id),
                 "text":       text,
                 "media_type": media_type_of(msg),
                 "title":      getattr(entity, "title", "") or str(ref.chat),

@@ -10,7 +10,15 @@ from telethon.errors import FloodWaitError
 from telethon.tl.types import KeyboardButtonRow, KeyboardButtonUrl
 from config import API_ID, API_HASH
 from database import db, add_free_usage_seconds, get_free_tier_settings
-from utils.premium_emoji import safe_text as _safe_text, strip_premium_emojis
+from utils.premium_emoji import strip_premium_emojis
+from utils.html_entities import TelethonHtml, has_custom_emoji
+
+# Campaign text is the USER's content, sent by the user's own account. It must reach the groups
+# exactly as written: their custom emoji keep their own ids, plain emoji are NOT swapped for the
+# bot's emoji style (that conversion is only for the bot's own messages).
+_PM        = TelethonHtml(keep_custom=True)
+_PM_NO_CUSTOM = TelethonHtml(keep_custom=False)
+_REFUSED = ("emoji", "entities", "unsupported", "document", "premium")
 from utils.message_bag import MessageBag
 
 logger       = logging.getLogger("services.dispatcher")
@@ -63,8 +71,7 @@ async def dispatch_campaign(campaign):
     """
     groups       = campaign.get("target_groups", [])
     raw_text     = campaign.get("text", "")
-    # Issue 4: strip premium emoji if bot is not premium
-    text         = await _safe_text(raw_text)
+    text         = raw_text            # untouched user content (see _PM above)
     media_id     = campaign.get("media_path")
     media_type   = campaign.get("media_type")
     account_ids  = campaign["accounts_used"]
@@ -188,7 +195,7 @@ async def dispatch_campaign(campaign):
                     g_text, g_media_bytes, g_media_type = text, media_bytes, media_type
                     if is_multi:
                         pick = bag.next()
-                        g_text        = await _safe_text(pick.get("text", ""))
+                        g_text        = pick.get("text", "")
                         g_media_type  = pick.get("media_type")
                         g_media_bytes = multi_media.get(pick.get("media_path"))
 
@@ -220,16 +227,17 @@ async def dispatch_campaign(campaign):
                                 caption=g_text,
                                 buttons=tl_buttons,
                                 force_document=force_document,
-                                parse_mode='html',
+                                parse_mode=_PM,
                             )
                         except Exception as _ee:
-                            if any(k in str(_ee).lower() for k in ("emoji","entities","unsupported")):
+                            if has_custom_emoji(g_text) and any(k in str(_ee).lower() for k in _REFUSED):
+                                buf.seek(0)
                                 sent = await client.send_file(
                                     group, buf,
-                                    caption=strip_premium_emojis(g_text),
+                                    caption=g_text,
                                     buttons=tl_buttons,
                                     force_document=force_document,
-                                    parse_mode='html',
+                                    parse_mode=_PM_NO_CUSTOM,
                                 )
                             else:
                                 raise
@@ -241,15 +249,15 @@ async def dispatch_campaign(campaign):
                                 group, g_text,
                                 buttons=tl_buttons,
                                 link_preview=False,
-                                parse_mode='html',
+                                parse_mode=_PM,
                             )
                         except Exception as _ee:
-                            if any(k in str(_ee).lower() for k in ("emoji","entities","unsupported")):
+                            if has_custom_emoji(g_text) and any(k in str(_ee).lower() for k in _REFUSED):
                                 sent = await client.send_message(
-                                    group, strip_premium_emojis(g_text),
+                                    group, g_text,
                                     buttons=tl_buttons,
                                     link_preview=False,
-                                    parse_mode='html',
+                                    parse_mode=_PM_NO_CUSTOM,
                                 )
                             else:
                                 raise
@@ -403,7 +411,7 @@ async def _watch_for_replies(session_str: str, group, sent_msg_id: int,
             replied_to.add(event.sender_id)
             try:
                 try:
-                    await watcher.send_message(group, reply_text, reply_to=event.id, parse_mode="html")
+                    await watcher.send_message(group, reply_text, reply_to=event.id, parse_mode=_PM)
                 except Exception:           # old plain-text auto-replies / unparsable markup
                     await watcher.send_message(group, reply_text, reply_to=event.id, parse_mode=None)
                 logger.info(f"[{campaign_name}] Auto-replied in @{group}")

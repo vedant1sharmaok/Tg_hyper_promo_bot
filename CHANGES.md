@@ -111,3 +111,13 @@ Brand renamed to **Falcron Ads**.
 - New page between **force-join** and the **splash/Dashboard** page: `/start` → force join → **Terms & Privacy (Accept)** → splash (Dashboard button) → dashboard. Accept is stored per user (`users.tos_version`, `tos_accepted_at`); Decline shows an alert. Users who never accepted (incl. existing users) are asked once, also when they press an old Dashboard/Main Menu button.
 - Admin ▸ **📜 Terms & Privacy**: set the Terms link and Privacy link (validated, `-` removes), custom page text (`{terms}` `{privacy}` `{brand}` placeholders, HTML/premium emoji kept) or restore the default, ON/OFF, 👁 preview, 🔁 "Ask everyone again" (raises the version).
 - The default wording is a starting point written for this bot - have it reviewed before relying on it legally.
+
+---
+# Review round 4
+- **Wizard order** (normal, forward-post and multi-message campaigns): name → text / post link → buttons / media → **accounts (just before groups)** → groups → exclusions → delays … Step numbers updated. Forward flow: name → link → accounts → groups.
+- **Forward campaign preview** shows the ORIGINAL post: a "↪️ Forwarded from <source>" label hyperlinked to the post, then the post itself (media + full text, its own formatting and premium emoji) read live with the campaign's accounts, plus an "Open original post" button. Falls back to the saved text if the post can't be loaded.
+- **Premium emoji integrity**: campaign text was run through the BOT's emoji converter at send time, so a plain 🔥/✅ typed by the user became the bot's custom emoji, and (bot not premium) the user's own custom emoji were stripped. Campaign text is now sent as the user's exact entities (`TelethonHtml`): the user's custom emoji keep their own id, plain emoji stay plain; if an account/chat refuses custom emoji, only those fall back to the normal emoji. Same for multi-message campaigns and group auto-replies.
+- **Emoji ids**: SOS 📟 → 5258023599419171861, terms page 📜 → 5956561916573782596 (added to `utils/emoji_map.py`).
+- **Dashboard**: removed the 👇 after "Choose an option below".
+- **Force-join page** now says "Step 1 of 3" and tells the user that Terms & Privacy come next (flow: force join → Terms & Privacy → Dashboard page).
+- Tests: `tests/test_campaign_emoji.py`.

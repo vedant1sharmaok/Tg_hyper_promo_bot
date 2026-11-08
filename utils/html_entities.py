@@ -42,8 +42,8 @@ class _Parser(HTMLParser):
         tag = tag.lower()
         a = dict(attrs)
         ent = None
-        if tag == "tg-emoji":
-            cid = a.get("emoji-id") or a.get("emoji_id")
+        if tag in ("tg-emoji", "emoji"):                 # both tag spellings the bot has stored over time
+            cid = a.get("emoji-id") or a.get("emoji_id") or a.get("id")
             if cid and str(cid).isdigit():
                 ent = {"type": "custom_emoji", "custom_emoji_id": str(cid)}
         elif tag == "a":
@@ -191,3 +191,28 @@ def plain_len(html_text: str) -> int:
     """Visible length of HTML text (what Telegram counts against the 1024 caption / 4096 limits)."""
     t, _ = html_to_entities(html_text)
     return _u16(t)
+
+
+class TelethonHtml:
+    """
+    Telethon `parse_mode` object that turns the stored campaign HTML into plain text + EXPLICIT
+    entities. Custom (premium) emoji keep exactly the id the user put in; plain emoji stay plain -
+    nothing is re-mapped to the bot's own emoji. `keep_custom=False` is the fallback for accounts /
+    chats that refuse custom emoji (same text, the normal fallback emoji instead).
+    """
+
+    def __init__(self, keep_custom: bool = True):
+        self.keep_custom = keep_custom
+
+    def parse(self, text):
+        plain, ents = html_to_entities(text or "")
+        if not self.keep_custom:
+            ents = [e for e in ents if e["type"] != "custom_emoji"]
+        return plain, to_telethon_entities(ents)
+
+    def unparse(self, text, entities):          # never used for sending
+        return text
+
+
+def has_custom_emoji(html_text: str) -> bool:
+    return bool(re.search(r"<(?:tg-)?emoji\b", html_text or "", re.I))

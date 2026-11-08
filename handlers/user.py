@@ -48,7 +48,10 @@ def force_join_styled_rows(not_joined: list) -> list:
     rows.append([SB_ROW("✅ I've Joined - Verify", callback_data="check_joined", style="success")])
     return rows
 
-FORCE_JOIN_TEXT = ui.warn("Access denied", "You need to join our channel(s) below to use this bot.")
+FORCE_JOIN_TEXT = ui.warn(
+    "Join to continue",
+    "Step 1 of 3 - join our channel(s) below, then tap <b>I've Joined - Verify</b>.\n"
+    "Next you'll accept the Terms of Service &amp; Privacy Policy, and then your dashboard opens.")
 
 # ── Bot username auto-fetch ───────────────────────────────────────────────────
 
@@ -276,7 +279,7 @@ async def send_main_menu(msg_or_call, uid, bot):
         f"{plan_line}\n\n"
         + ui.quote("Automate promotions across multiple accounts - campaigns, auto-join, "
                    "auto-DM and live analytics.")
-        + "\n\n<b>Choose an option below</b> 👇"
+        + "\n\n<b>Choose an option below</b>"
     )
     prem_lbl = "💎 Premium (Active)" if is_premium else "⭐ Get Premium"
 

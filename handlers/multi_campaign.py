@@ -94,19 +94,27 @@ async def start_multi(msg: types.Message, state: FSMContext, uid: int):
     await state.clear()
     await state.update_data(_uid=uid, messages=[], max_msgs=limits["max_messages"],
                             selected_phones=[], all_accounts=accounts)
+    await _ask_name(
+        msg, state,
+        intro="🎲 <b>Multi-Message Campaign</b>\n\n"
+              f"Add up to <b>{limits['max_messages']}</b> different messages. Each group receives one of them "
+              "<b>at random</b>, so your ads look different in every group.\n\n")
+
+
+async def _ask_name(msg, state: FSMContext, intro: str = ""):
+    await state.set_state(MultiCampaignWizard.name)
+    await msg.answer(f"{intro}Step 1 — Enter a <b>name</b> for this campaign:\n"
+                     "<i>/cancel to stop · expires after 5 minutes of inactivity</i>")
+
+
+async def _ask_accounts(msg, state: FSMContext):
+    """Right before the groups: the groups are fetched from the accounts picked here."""
+    data = await state.get_data()
     await state.set_state(MultiCampaignWizard.accounts)
     await msg.answer(
-        "🎲 <b>Multi-Message Campaign</b>\n\n"
-        f"Add up to <b>{limits['max_messages']}</b> different messages. Each group receives one of them "
-        "<b>at random</b>, so your ads look different in every group.\n\n"
-        "Step 1 — Choose the <b>accounts</b> to send from:\n"
-        "<i>/cancel to stop · expires after 5 minutes of inactivity</i>",
-        reply_markup=base.account_picker_keyboard(accounts, []))
-
-
-async def _ask_name(msg, state: FSMContext):
-    await state.set_state(MultiCampaignWizard.name)
-    await msg.answer("Step 2 — Enter a <b>name</b> for this campaign:")
+        "Next — Choose the <b>accounts</b> to send from:\n"
+        "<i>Groups are fetched from the accounts you pick.</i>",
+        reply_markup=base.account_picker_keyboard(data.get("all_accounts", []), data.get("selected_phones") or []))
 
 
 @router.callback_query(F.data == "camp_multi")
@@ -234,7 +242,7 @@ async def _ask_buttons(msg, state: FSMContext):
 async def btn_skip(call: types.CallbackQuery, state: FSMContext):
     await call.answer()
     await state.update_data(buttons=[])
-    await _ask_groups(call.message, state)
+    await _ask_accounts(call.message, state)
 
 
 @router.message(MultiCampaignWizard.buttons)
@@ -247,7 +255,7 @@ async def step_buttons(msg: types.Message, state: FSMContext):
     await state.update_data(buttons=parsed)
     if parsed:
         await msg.answer(f"✅ {len(parsed)} button(s) saved.")
-    await _ask_groups(msg, state)
+    await _ask_accounts(msg, state)
 
 
 # ── groups (same options as the normal wizard) ────────────────────────────────
@@ -357,7 +365,7 @@ async def _accounts_done(call, state, used: str):
     if used == "/all":
         update["selected_phones"] = [a["phone"] for a in data.get("all_accounts", [])]
     await state.update_data(**update)
-    await _ask_name(call.message, state)
+    await _ask_groups(call.message, state)
 
 
 @router.callback_query(F.data == "acc_all", MultiCampaignWizard.accounts)
