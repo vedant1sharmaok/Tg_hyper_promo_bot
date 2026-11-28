@@ -17,6 +17,7 @@ can spread the work over several accounts, honours FloodWait and marks dead
 accounts inactive.
 """
 from __future__ import annotations
+from utils.tg_connect import make_client
 
 import asyncio
 import logging
@@ -199,7 +200,7 @@ async def _connect(acc: dict) -> tuple[Optional[TelegramClient], str, bool]:
     session = acc.get("session_string")
     if not session:
         return None, "no session stored — re-add the account", True
-    client = TelegramClient(StringSession(session), API_ID, API_HASH)
+    client = make_client(session)
     try:
         await asyncio.wait_for(client.connect(), timeout=30)
         if not await client.is_user_authorized():

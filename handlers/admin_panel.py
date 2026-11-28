@@ -1,4 +1,5 @@
 import asyncio
+import html
 import re
 import logging
 import datetime
@@ -2231,15 +2232,10 @@ async def _bulk_run(progress_msg, admin_id: int, *, icon: str, name: str, displa
     worker(client, label) -> (bucket_key, detail)   (may raise)
     buckets: [(key, title, icon), ...] in report order.
     """
-    from telethon import TelegramClient
-    from telethon.sessions import StringSession
-    from telethon.errors import FloodWaitError
-    from config import API_ID, API_HASH
-    from database import set_account_active
-
-    job = _BULK_JOBS[admin_id]
+    job = _BULK_JOBS.get(admin_id) or {"cancel": False}
     total = len(accounts)
     results = {k: [] for k, _, _ in buckets}
+    results.setdefault("failed", [])
     stopped = False
 
     async def _edit(text, kb=True):
@@ -2252,6 +2248,22 @@ async def _bulk_run(progress_msg, admin_id: int, *, icon: str, name: str, displa
         return "\n".join(f"{ic} {ti}: {len(results[k])}" for k, ti, ic in buckets)
 
     try:
+        # imports are INSIDE the try on purpose: a failing import is reported to the admin
+        # (final report + crash line) instead of killing the background task without a word
+        from telethon.errors import FloodWaitError
+        from database import set_account_active
+        from utils.tg_connect import make_client
+
+        async def _set_active(acc, phone, active, why=None):
+            try:
+                if acc.get("owner_id") is not None and phone != "unknown":
+                    if why is None:
+                        await set_account_active(acc["owner_id"], phone, active)
+                    else:
+                        await set_account_active(acc["owner_id"], phone, active, why)
+            except Exception as e:
+                logger.warning(f"[{name}] could not update account flag for {phone}: {e}")
+
         for i, acc in enumerate(accounts, 1):
             if job["cancel"]:
                 stopped = True
@@ -2269,28 +2281,35 @@ async def _bulk_run(progress_msg, admin_id: int, *, icon: str, name: str, displa
             if not session:
                 results["failed"].append(f"{label} (no session stored)")
             else:
-                client = TelegramClient(StringSession(session), API_ID, API_HASH)
+                phase = "connect"
+                client = None
                 try:
+                    client = make_client(session)           # repoints sessions that carry the old pinned DC IP
                     await asyncio.wait_for(client.connect(), timeout=30)
+                    phase = "auth"
                     if not await asyncio.wait_for(client.is_user_authorized(), timeout=30):
                         results["failed"].append(f"{label} (session expired)")
-                        if acc.get("owner_id") is not None and phone != "unknown":
-                            await set_account_active(acc["owner_id"], phone, False, "session expired")
+                        await _set_active(acc, phone, False, "session expired")
                     else:
-                        if acc.get("active") is False and not acc.get("frozen") and acc.get("owner_id") is not None:
-                            await set_account_active(acc["owner_id"], phone, True)   # it works -> heal stale flag
+                        if acc.get("active") is False and not acc.get("frozen"):
+                            await _set_active(acc, phone, True)   # it works -> heal stale flag
+                        phase = "work"
                         key, detail = await asyncio.wait_for(worker(client, label), timeout=120)
                         results.setdefault(key, []).append(f"{label} ({detail})" if detail else label)
                 except FloodWaitError as e:
                     results["failed"].append(f"{label} (flood wait {e.seconds}s)")
                 except asyncio.TimeoutError:
-                    results["failed"].append(f"{label} (timeout)")
+                    why = "cannot reach Telegram" if phase == "connect" else "Telegram did not answer"
+                    results["failed"].append(f"{label} ({why} - timeout)")
                 except Exception as e:
                     logger.warning(f"[{name}] {label}: {e.__class__.__name__}: {e}")
-                    results["failed"].append(f"{label} ({_short_err(e)})")
+                    results["failed"].append(f"{label} ({_short_err(e) or e.__class__.__name__})")
                 finally:
-                    try: await client.disconnect()
-                    except Exception: pass
+                    try:
+                        if client is not None:
+                            await client.disconnect()
+                    except Exception:
+                        pass
 
             if i < total and not job["cancel"]:
                 left = delay
@@ -2302,7 +2321,7 @@ async def _bulk_run(progress_msg, admin_id: int, *, icon: str, name: str, displa
     except Exception as e:
         logger.error(f"[{name}] crashed: {e}", exc_info=True)
         try:
-            await progress_msg.answer(f"❌ <b>{name} crashed:</b> <code>{_short_err(e)}</code>\nResults so far are below.")
+            await progress_msg.answer(f"❌ <b>{name} crashed:</b> <code>{html.escape(_short_err(e) or e.__class__.__name__)}</code>\nResults so far are below.")
         except Exception:
             pass
     finally:
@@ -2318,11 +2337,30 @@ async def _bulk_run(progress_msg, admin_id: int, *, icon: str, name: str, displa
         _BULK_JOBS.pop(admin_id, None)
 
 
+async def _load_bulk_accounts() -> list:
+    """Every stored account (bulk jobs act on all of them); bounded so a slow database cannot hang the step."""
+    return await asyncio.wait_for(accounts_col.find({}).to_list(2000), timeout=25)
+
+
+async def _bulk_input_failed(msg: types.Message, state: FSMContext, name: str, e: Exception):
+    """Whatever goes wrong while handling the admin's input, the admin is TOLD (never a silent no-response)."""
+    logger.error(f"[{name}] input step failed: {e.__class__.__name__}: {e}", exc_info=True)
+    try: await state.clear()
+    except Exception: pass
+    try:
+        await msg.answer(
+            f"❌ <b>{name} failed:</b> <code>{html.escape(_short_err(e) or e.__class__.__name__)}</code>\n\n"
+            "Open the Admin Panel and try again.", reply_markup=_back())
+    except Exception:
+        pass
+
+
 async def _bulk_launch(msg: types.Message, **kw):
     """Create the progress message and start the background job."""
     admin_id = msg.from_user.id
     old = _BULK_JOBS.get(admin_id)
-    if old and not old["task"].done():
+    old_task = old.get("task") if old else None
+    if old_task is not None and not old_task.done():
         await msg.answer("⏳ A bulk job is already running - press 🛑 Stop on its progress message first.")
         return
     progress = await msg.answer(
@@ -2337,6 +2375,13 @@ async def _bulk_launch(msg: types.Message, **kw):
 
 @router.message(AdminStates.bulk_join_link)
 async def step_bulk_join_link(msg: types.Message, state: FSMContext):
+    try:
+        await _bulk_join_input(msg, state)
+    except Exception as e:
+        await _bulk_input_failed(msg, state, "Bulk Join", e)
+
+
+async def _bulk_join_input(msg: types.Message, state: FSMContext):
     if not is_admin(msg.from_user.id): await state.clear(); return
     link, delay = _split_delay(msg.text or msg.caption or "")
 
@@ -2351,7 +2396,7 @@ async def step_bulk_join_link(msg: types.Message, state: FSMContext):
     is_private = ref.kind == "invite"
     display    = f"private link (+{ref.value[:8]}...)" if is_private else f"@{ref.value}"
 
-    accounts = await accounts_col.find({}).to_list(2000)
+    accounts = await _load_bulk_accounts()
     if not accounts:
         await msg.answer("❌ No accounts found in the database.", reply_markup=_back())
         return
@@ -2397,6 +2442,13 @@ async def cb_adm_bulk_start(call: types.CallbackQuery, state: FSMContext):
 
 @router.message(AdminStates.bulk_start_link)
 async def step_bulk_start_link(msg: types.Message, state: FSMContext):
+    try:
+        await _bulk_start_input(msg, state)
+    except Exception as e:
+        await _bulk_input_failed(msg, state, "Bulk Start", e)
+
+
+async def _bulk_start_input(msg: types.Message, state: FSMContext):
     if not is_admin(msg.from_user.id): await state.clear(); return
     link, delay = _split_delay(msg.text or msg.caption or "")
 
@@ -2412,7 +2464,7 @@ async def step_bulk_start_link(msg: types.Message, state: FSMContext):
     await state.clear()
 
     display = f"@{bot_username}" + (f"?start={start_param}" if start_param else "")
-    accounts = await accounts_col.find({}).to_list(2000)
+    accounts = await _load_bulk_accounts()
     if not accounts:
         await msg.answer("❌ No accounts found.", reply_markup=_back())
         return

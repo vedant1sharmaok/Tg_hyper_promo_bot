@@ -5,6 +5,7 @@ Sends DM to the account owner if any account is flagged.
 Designed to be called by the scheduler once per day.
 """
 import asyncio
+from utils.tg_connect import make_client
 import logging
 import datetime
 from telethon import TelegramClient, events
@@ -37,7 +38,7 @@ async def check_account_spam_status(session_str: str) -> dict:
             "username": str,
         }
     """
-    client = TelegramClient(StringSession(session_str), API_ID, API_HASH)
+    client = make_client(session_str)
     result = {"spammed": False, "reply": "", "phone": "unknown", "username": "unknown"}
     try:
         await client.connect()

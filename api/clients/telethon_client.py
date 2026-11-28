@@ -1,4 +1,5 @@
 from telethon import TelegramClient
+from utils.tg_connect import make_client
 from telethon.sessions import StringSession
 from telethon.errors import SessionPasswordNeededError
 from config import API_ID, API_HASH
@@ -11,7 +12,7 @@ logging.basicConfig(level=logging.INFO)
 
 async def login_with_otp(phone: str, code_callback, password_callback=None):
     """Logs into Telegram using OTP and optional 2FA password."""
-    client = TelegramClient(StringSession(), API_ID, API_HASH)
+    client = make_client()
     try:
         await client.connect()
 
@@ -46,7 +47,7 @@ async def login_with_otp(phone: str, code_callback, password_callback=None):
 
 async def login_with_string_session(session_str: str, password_callback=None):
     """Logs into Telegram using an existing string session."""
-    client = TelegramClient(StringSession(session_str), API_ID, API_HASH)
+    client = make_client(session_str)
     try:
         await client.connect()
 
@@ -68,7 +69,7 @@ async def login_with_string_session(session_str: str, password_callback=None):
 
 async def test_session(session_str):
     """Test if the session string is valid by trying to fetch user info."""
-    client = TelegramClient(StringSession(session_str), API_ID, API_HASH)
+    client = make_client(session_str)
     try:
         await client.connect()
 

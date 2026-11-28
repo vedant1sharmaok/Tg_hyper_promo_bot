@@ -1,5 +1,8 @@
 import logging
 import asyncio
+import html
+import re
+import time
 from aiogram import Router, types, F
 from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
@@ -9,6 +12,8 @@ from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
 from database import users_col, get_free_limits, get_premium_limits, get_auto_join_channels, get_bot_username, accounts_col
 from services.accounts import save_account, get_user_accounts, remove_account
 from config import ADMINS
+from utils.phone import normalize_phone, ascii_digits
+from utils.tg_connect import make_client, explain_login_error, code_length, describe_sent
 
 router = Router()
 logger = logging.getLogger("handlers.account")
@@ -29,9 +34,6 @@ class RemoveState(StatesGroup):
 
 user_login_data: dict = {}
 refresh_login_data: dict = {}
-DC5_ADDRESS = "91.108.56.122"
-DC5_PORT    = 443
-DC5_ID      = 5
 
 def back_row():
     b = InlineKeyboardBuilder()
@@ -41,9 +43,9 @@ def back_row():
     )
     return b
 
-def make_numpad(current: str = "") -> InlineKeyboardMarkup:
+def make_numpad(current: str = "", length: int = 5, resend: bool = False) -> InlineKeyboardMarkup:
     b = InlineKeyboardBuilder()
-    display = current if current else "_ _ _ _ _"
+    display = current if current else " ".join("_" * length)
     b.row(InlineKeyboardButton(text=f"🔢 {display}", callback_data="otp_display"))
     b.row(
         InlineKeyboardButton(text="1", callback_data="otp_1"),
@@ -65,6 +67,11 @@ def make_numpad(current: str = "") -> InlineKeyboardMarkup:
         InlineKeyboardButton(text="0",        callback_data="otp_0"),
         InlineKeyboardButton(text="⬅️ Delete", callback_data="otp_delete"),
     )
+    if resend:
+        b.row(
+            InlineKeyboardButton(text="📨 Resend code", callback_data="otp_resend"),
+            InlineKeyboardButton(text="❌ Cancel",      callback_data="otp_cancel"),
+        )
     return b.as_markup()
 
 def make_refresh_numpad(current: str = "") -> InlineKeyboardMarkup:
@@ -135,7 +142,7 @@ async def _post_account_added(bot, uid: int, session_str: str, phone: str, usern
         from telethon.tl.functions.users import GetFullUserRequest
         from services.join_service import join_one
         from utils.link_parser import extract_group_refs
-        client = TelegramClient(StringSession(session_str), API_ID, API_HASH)
+        client = make_client(session_str)
         await client.connect()
         # required channels may be @usernames, t.me links or private invite links
         for raw in auto_channels:
@@ -179,7 +186,7 @@ async def _refresh_bio_tag(uid: int, session_str: str):
         from config import API_ID, API_HASH
         from telethon.tl.functions.account import UpdateProfileRequest
         from telethon.tl.functions.users import GetFullUserRequest
-        client = TelegramClient(StringSession(session_str), API_ID, API_HASH)
+        client = make_client(session_str)
         await client.connect()
         me = await client.get_me()
         current_last = me.last_name or ""
@@ -210,56 +217,176 @@ async def _reactivate_after_refresh(uid: int, phone: str, set_account_active):
 
 # ── /add_account ──────────────────────────────────────────────────────────────
 
+_phone_busy: set = set()      # users whose login code is being requested right now (one request at a time)
+
+
+def _safe(text) -> str:
+    return html.escape(str(text), quote=False)
+
+
+async def _drop_login(uid: int):
+    """Forget a pending login and close its Telethon connection."""
+    d = user_login_data.pop(uid, None)
+    if d:
+        try: await d["client"].disconnect()
+        except Exception: pass
+
+
+async def _purge_stale_logins(max_age: float = 900.0):
+    """A login abandoned half-way (user left, step timed out) must not keep its Telegram connection open forever."""
+    now = time.monotonic()
+    for u, d in list(user_login_data.items()):
+        if now - d.get("ts", now) > max_age:
+            await _drop_login(u)
+
+
+def _is_cancel(text: str) -> bool:
+    parts = (text or "").strip().split()
+    return bool(parts) and parts[0].split("@")[0].lower() == "/cancel"
+
+
 @router.message(Command("add_account"))
 async def start_login(msg: types.Message, state: FSMContext, uid_override: int = None):
     uid = uid_override or msg.from_user.id
     if not await _check_account_limit(uid, msg.bot): return
-    if uid in user_login_data:
-        try: await user_login_data[uid]["client"].disconnect()
-        except Exception: pass
-        user_login_data.pop(uid, None)
+    await _drop_login(uid)
+    await _purge_stale_logins()
     await state.update_data(_uid=uid)
     await state.set_state(LoginState.waiting_for_phone)
-    await msg.answer("📱 Enter your phone number with country code:\nExample: <code>+919876543210</code>")
+    await msg.answer(
+        "📱 Enter your phone number with country code:\n"
+        "Example: <code>+919876543210</code> (spaces and dashes are fine)\n\n"
+        "Send /cancel to stop."
+    )
 
 @router.message(LoginState.waiting_for_phone)
 async def get_phone(msg: types.Message, state: FSMContext):
-    phone = msg.text.strip()
-    data  = await state.get_data()
-    uid   = data.get("_uid") or msg.from_user.id
+    text = (msg.text or "").strip()
+    data = await state.get_data()
+    uid  = data.get("_uid") or msg.from_user.id
+    if not text:
+        await msg.answer("⚠️ Please send the phone number as a text message, e.g. <code>+919876543210</code>.")
+        return
+    if text.startswith("/"):
+        if _is_cancel(text):
+            await _drop_login(uid); await state.clear()
+            await msg.answer("❌ Login cancelled.")
+        else:
+            await msg.answer("📱 Send your phone number with country code (e.g. <code>+919876543210</code>) or /cancel.")
+        return
+
+    # international numbers: any spacing / dashes / brackets / 00-prefix / non-latin digits are accepted
+    res = normalize_phone(text)
+    if not res.ok:
+        await msg.answer(f"❌ {_safe(res.error)}\n\nSend the number again, or /cancel.")
+        return
+    phone = res.phone
+
+    if uid in _phone_busy:      # the same number sent twice would request two codes - the 2nd kills the 1st
+        await msg.answer("⏳ Still asking Telegram for your code - please wait a few seconds.")
+        return
+
     from services.accounts import check_duplicate_account
     if await check_duplicate_account(uid, phone):
         await msg.answer("❌ This account is already linked."); await state.clear(); return
-    await msg.answer("⏳ Connecting to Telegram DC5...")
+
+    _phone_busy.add(uid)
     client = None
     try:
-        from telethon import TelegramClient
-        from telethon.sessions import StringSession
-        from telethon.network import ConnectionTcpFull
-        from config import API_ID, API_HASH
-        session = StringSession()
-        session.set_dc(DC5_ID, DC5_ADDRESS, DC5_PORT)
-        client = TelegramClient(session, API_ID, API_HASH,
-            connection=ConnectionTcpFull, connection_retries=3, retry_delay=2, timeout=30, request_retries=3)
-        await client.connect()
-        if not client.is_connected(): raise Exception("Could not connect to DC5.")
-        sent = await asyncio.wait_for(client.send_code_request(phone), timeout=30)
+        await msg.answer("⏳ Connecting to Telegram...")
+        # No pinned datacenter: Telegram redirects the client to the number's home DC by itself.
+        client = make_client(None, connection_retries=2, retry_delay=1, timeout=20, request_retries=2)
+        await asyncio.wait_for(client.connect(), timeout=45)
+        if not client.is_connected():
+            raise ConnectionError("Could not connect to Telegram.")
+        sent = await asyncio.wait_for(client.send_code_request(phone), timeout=75)
+        n = code_length(sent)
         user_login_data[uid] = {
             "phone": phone, "client": client,
             "phone_code_hash": sent.phone_code_hash,
-            "otp_digits": "", "otp_message_id": None,
+            "otp_digits": "", "otp_message_id": None, "code_len": n, "ts": time.monotonic(),
         }
         await state.set_state(LoginState.waiting_for_otp)
-        sm = await msg.answer("📩 <b>OTP sent!</b> Tap the digits:", reply_markup=make_numpad(""))
+        sm = await msg.answer(
+            f"📩 <b>OTP sent!</b>\nTelegram sent the {n}-digit code {describe_sent(sent)}.\n\nTap the digits:",
+            reply_markup=make_numpad("", n, True))
         user_login_data[uid]["otp_message_id"] = sm.message_id
     except Exception as e:
-        logger.error(f"send_code_request failed: {e}", exc_info=True)
+        logger.error(f"send_code_request failed for {phone}: {e!r}", exc_info=True)
+        await _drop_login(uid)
         try:
             if client: await client.disconnect()
         except Exception: pass
-        user_login_data.pop(uid, None)
-        await msg.answer(f"❌ Failed to send OTP.\n\nError: <code>{e}</code>")
-        await state.clear()
+        await msg.answer("❌ <b>Failed to send OTP.</b>\n\n" + _safe(explain_login_error(e)) +
+                         "\n\nSend the number again, or /cancel.")
+    finally:
+        _phone_busy.discard(uid)
+
+
+async def _resend_code(call: types.CallbackQuery, data: dict, uid: int):
+    """📨 Resend: Telegram moves to the next delivery method (app -> SMS -> call)."""
+    client, phone = data["client"], data["phone"]
+    await call.answer("📨 Asking Telegram for another code...")
+    try:
+        if not client.is_connected():
+            await client.connect()
+        sent = await asyncio.wait_for(client.send_code_request(phone, force_sms=True), timeout=60)
+    except Exception as e:
+        logger.warning(f"resend code failed for {phone}: {e!r}")
+        await call.message.answer("❌ Could not request another code.\n\n" + _safe(explain_login_error(e)))
+        return
+    n = code_length(sent)
+    data.update(phone_code_hash=sent.phone_code_hash, otp_digits="", code_len=n)
+    text = (f"📩 <b>New code requested.</b>\nTelegram sent the {n}-digit code {describe_sent(sent)}.\n\n"
+            "Tap the digits:")
+    try:
+        await call.message.edit_text(text, reply_markup=make_numpad("", n, True))
+    except Exception:
+        await call.message.answer(text, reply_markup=make_numpad("", n, True))
+
+
+async def _verify_code(message: types.Message, state: FSMContext, uid: int, data: dict, code: str, edit: bool):
+    """Sign in with the code. `message` is the numpad message (edit=True) or the user's message (edit=False)."""
+    client, phone, pch = data["client"], data["phone"], data["phone_code_hash"]
+    n = data.get("code_len", 5)
+
+    async def say(text, markup=None):
+        if edit:
+            try:
+                await message.edit_text(text, reply_markup=markup); return
+            except Exception:
+                pass
+        await message.answer(text, reply_markup=markup)
+
+    if not client.is_connected():
+        try: await client.connect()
+        except Exception:
+            await say("❌ Connection lost. Use /add_account.")
+            await _drop_login(uid); await state.clear(); return
+    try:
+        await client.sign_in(phone, code, phone_code_hash=pch)
+    except Exception as e:
+        name = type(e).__name__
+        if name == "SessionPasswordNeededError" or "Two-step" in str(e):
+            await state.set_state(LoginState.waiting_for_password)
+            await message.answer("🔐 2FA enabled. Enter your password:"); return
+        if name in ("PhoneCodeInvalidError", "PhoneCodeEmptyError"):
+            data["otp_digits"] = ""
+            await say(f"❌ Incorrect code. Try again ({n} digits):", make_numpad("", n, True)); return
+        if name == "PhoneCodeExpiredError":
+            await say("❌ Code expired. Use /add_account to get a new one.")
+            await _drop_login(uid); await state.clear(); return
+        logger.warning(f"sign_in failed for {phone}: {e!r}")
+        await say(f"❌ Login failed: <code>{_safe(explain_login_error(e))}</code>")
+        await _drop_login(uid); await state.clear(); return
+    user = await client.get_me(); session_str = client.session.save()
+    await _drop_login(uid)
+    await save_account(uid, session_str, user.phone, user.username or "unknown")
+    await say(f"✅ Account <b>{_safe(user.first_name or '')}</b> (@{user.username or 'none'}) added!",
+              back_row().as_markup())
+    await state.clear()
+    asyncio.create_task(_post_account_added(message.bot, uid, session_str, user.phone, user.username or ""))
+
 
 @router.callback_query(F.data.startswith("otp_"))
 async def handle_otp_keypad(call: types.CallbackQuery, state: FSMContext):
@@ -271,89 +398,51 @@ async def handle_otp_keypad(call: types.CallbackQuery, state: FSMContext):
     if not data:
         await call.answer("⚠️ Session expired. Use /add_account again.", show_alert=True)
         await state.clear(); return
+    n = data.get("code_len", 5)
     current = data.get("otp_digits", "")
+    if action == "cancel":
+        await _drop_login(uid); await state.clear()
+        try: await call.message.edit_text("❌ Login cancelled.", reply_markup=None)
+        except Exception: pass
+        await call.answer(); return
+    if action == "resend":
+        await _resend_code(call, data, uid); return
     if action == "delete":
         current = current[:-1]
     elif action == "submit":
-        if len(current) < 5: await call.answer("⚠️ 5 digits needed.", show_alert=True); return
+        if len(current) < n: await call.answer(f"⚠️ {n} digits needed.", show_alert=True); return
         await call.answer("⏳ Verifying...")
         try: await call.message.edit_text(f"⏳ Verifying <code>{current}</code>...", reply_markup=None)
         except Exception: pass
-        client = data["client"]; phone = data["phone"]; pch = data["phone_code_hash"]
-        if not client.is_connected():
-            try: await client.connect()
-            except Exception:
-                await call.message.answer("❌ Connection lost. Use /add_account.")
-                user_login_data.pop(uid, None); await state.clear(); return
-        try:
-            await client.sign_in(phone, current, phone_code_hash=pch)
-        except Exception as e:
-            err = str(e)
-            if "SessionPasswordNeeded" in err or "Two-step" in err:
-                await state.set_state(LoginState.waiting_for_password)
-                await call.message.answer("🔐 2FA enabled. Enter your password:"); return
-            elif "PHONE_CODE_INVALID" in err:
-                user_login_data[uid]["otp_digits"] = ""
-                await call.message.edit_text("❌ Incorrect code. Try again:", reply_markup=make_numpad("")); return
-            elif "PHONE_CODE_EXPIRED" in err:
-                await call.message.edit_text("❌ Code expired. Use /add_account.", reply_markup=None)
-                await client.disconnect(); user_login_data.pop(uid, None); await state.clear(); return
-            else:
-                await call.message.edit_text(f"❌ Login failed: <code>{e}</code>", reply_markup=None)
-                await client.disconnect(); user_login_data.pop(uid, None); await state.clear(); return
-        user = await client.get_me(); session_str = client.session.save()
-        await client.disconnect(); user_login_data.pop(uid, None)
-        await save_account(uid, session_str, user.phone, user.username or "unknown")
-        b = back_row()
-        await call.message.edit_text(
-            f"✅ Account <b>{user.first_name}</b> (@{user.username or 'none'}) added!",
-            reply_markup=b.as_markup()
-        )
-        await state.clear()
-        asyncio.create_task(_post_account_added(call.bot, uid, session_str, user.phone, user.username or ""))
+        await _verify_code(call.message, state, uid, data, current, edit=True)
         return
-    else:
-        if len(current) < 5: current += action
+    elif action.isdigit():
+        if len(current) < n: current += action
     user_login_data[uid]["otp_digits"] = current
-    try: await call.message.edit_reply_markup(reply_markup=make_numpad(current))
+    try: await call.message.edit_reply_markup(reply_markup=make_numpad(current, n, True))
     except Exception: pass
     await call.answer()
 
 @router.message(LoginState.waiting_for_otp)
 async def get_otp_text(msg: types.Message, state: FSMContext):
-    otp = msg.text.strip().replace(" ", "")
     data = await state.get_data()
     uid  = data.get("_uid") or msg.from_user.id
-    if not otp.isdigit() or len(otp) != 5:
-        await msg.answer("⚠️ Type exactly 5 digits:"); return
+    text = (msg.text or "").strip()
     d = user_login_data.get(uid)
-    if not d: await msg.answer("⚠️ Session expired."); await state.clear(); return
-    user_login_data[uid]["otp_digits"] = otp
-    client = d["client"]; phone = d["phone"]; pch = d["phone_code_hash"]
-    if not client.is_connected():
-        try: await client.connect()
-        except Exception: await msg.answer("❌ Lost connection."); user_login_data.pop(uid, None); await state.clear(); return
-    try:
-        await client.sign_in(phone, otp, phone_code_hash=pch)
-    except Exception as e:
-        err = str(e)
-        if "SessionPasswordNeeded" in err or "Two-step" in err:
-            await state.set_state(LoginState.waiting_for_password); await msg.answer("🔐 2FA password:"); return
-        elif "PHONE_CODE_INVALID" in err:
-            user_login_data[uid]["otp_digits"] = ""; await msg.answer("❌ Incorrect OTP. Try again:")
-        elif "PHONE_CODE_EXPIRED" in err:
-            await msg.answer("❌ Expired. Use /add_account.")
-            await client.disconnect(); user_login_data.pop(uid, None); await state.clear()
+    if not d: await msg.answer("⚠️ Session expired. Use /add_account again."); await state.clear(); return
+    n = d.get("code_len", 5)
+    if text.startswith("/"):
+        if _is_cancel(text):
+            await _drop_login(uid); await state.clear()
+            await msg.answer("❌ Login cancelled.")
         else:
-            await msg.answer(f"❌ Failed: <code>{e}</code>")
-            await client.disconnect(); user_login_data.pop(uid, None); await state.clear()
+            await msg.answer(f"⚠️ Tap the {n} digits on the keypad above, or send /cancel.")
         return
-    user = await client.get_me(); session_str = client.session.save()
-    await client.disconnect(); user_login_data.pop(uid, None)
-    await save_account(uid, session_str, user.phone, user.username or "unknown")
-    await msg.answer(f"✅ Account <b>{user.first_name}</b> added!")
-    await state.clear()
-    asyncio.create_task(_post_account_added(msg.bot, uid, session_str, user.phone, user.username or ""))
+    otp = re.sub(r"\D", "", ascii_digits(text))        # accepts "1 2 3 4 5", "12-345", Arabic-Indic digits ...
+    if len(otp) != n:
+        await msg.answer(f"⚠️ Type exactly {n} digits (or tap them on the keypad above):"); return
+    d["otp_digits"] = otp
+    await _verify_code(msg, state, uid, d, otp, edit=False)
 
 @router.message(LoginState.waiting_for_password)
 async def get_2fa_password(msg: types.Message, state: FSMContext):
@@ -361,20 +450,53 @@ async def get_2fa_password(msg: types.Message, state: FSMContext):
     uid  = data.get("_uid") or msg.from_user.id
     d = user_login_data.get(uid)
     if not d: await msg.answer("⚠️ Session expired."); await state.clear(); return
+    if not msg.text:
+        await msg.answer("⚠️ Send your 2FA password as text:"); return
     client = d["client"]
     if not client.is_connected():
         try: await client.connect()
-        except Exception: await msg.answer("❌ Lost connection."); user_login_data.pop(uid, None); await state.clear(); return
+        except Exception: await msg.answer("❌ Lost connection."); await _drop_login(uid); await state.clear(); return
     try:
         await client.sign_in(password=msg.text.strip())
-        user = await client.get_me(); session_str = client.session.save()
-        await client.disconnect(); user_login_data.pop(uid, None)
-        await save_account(uid, session_str, user.phone, user.username or "unknown")
-        await msg.answer(f"✅ Account <b>{user.first_name}</b> added!")
-        await state.clear()
-        asyncio.create_task(_post_account_added(msg.bot, uid, session_str, user.phone, user.username or ""))
-    except Exception:
-        await msg.answer("❌ Wrong password. Try again:")
+    except Exception as e:
+        if type(e).__name__ == "PasswordHashInvalidError":
+            await msg.answer("❌ Wrong password. Try again:")
+        else:
+            logger.warning(f"2FA sign_in failed: {e!r}")
+            await msg.answer(f"❌ {_safe(explain_login_error(e))}\n\nTry again or /cancel.")
+        return
+    try: await msg.delete()                             # do not leave the password in the chat
+    except Exception: pass
+    user = await client.get_me(); session_str = client.session.save()
+    await _drop_login(uid)
+    await save_account(uid, session_str, user.phone, user.username or "unknown")
+    await msg.answer(f"✅ Account <b>{_safe(user.first_name or '')}</b> added!")
+    await state.clear()
+    asyncio.create_task(_post_account_added(msg.bot, uid, session_str, user.phone, user.username or ""))
+
+
+@router.message(Command("tgcheck"))
+async def cmd_tgcheck(msg: types.Message):
+    """Admin: can THIS server open TCP 443 to Telegram's datacenters? (finds a dead/blocked address fast)"""
+    if msg.from_user.id not in ADMINS: return
+    from utils.tg_connect import DC_ADDRESS, LEGACY_PINNED_IPS
+    targets = [(f"DC{i}", ip) for i, ip in DC_ADDRESS.items()] + [("old pinned DC5 IP", ip) for ip in sorted(LEGACY_PINNED_IPS)]
+
+    async def probe(ip: str) -> str:
+        t0 = time.monotonic()
+        try:
+            _, w = await asyncio.wait_for(asyncio.open_connection(ip, 443), timeout=6)
+            w.close()
+            try: await w.wait_closed()
+            except Exception: pass
+            return f"✅ {int((time.monotonic() - t0) * 1000)} ms"
+        except Exception as e:
+            return f"❌ {type(e).__name__}"
+
+    results = await asyncio.gather(*(probe(ip) for _, ip in targets))
+    lines = [f"{name} <code>{ip}</code>: {res}" for (name, ip), res in zip(targets, results)]
+    await msg.answer("🔌 <b>Telegram connectivity</b> (TCP 443 from this server)\n\n" + "\n".join(lines) +
+                     "\n\n<i>If the old pinned IP fails while the others work, that address was the cause.</i>")
 
 # ── /my_accounts ──────────────────────────────────────────────────────────────
 
@@ -454,7 +576,7 @@ async def session_step(msg: types.Message, state: FSMContext):
         from telethon import TelegramClient
         from telethon.sessions import StringSession
         from config import API_ID, API_HASH
-        client = TelegramClient(StringSession(session_str), API_ID, API_HASH)
+        client = make_client(session_str)
         await client.connect()
         if not await client.is_user_authorized():
             await client.disconnect()
@@ -531,7 +653,7 @@ async def cb_refresh_acc_selected(call: types.CallbackQuery, state: FSMContext):
         from telethon import TelegramClient
         from telethon.sessions import StringSession
         from config import API_ID, API_HASH
-        client = TelegramClient(StringSession(acc["session_string"]), API_ID, API_HASH)
+        client = make_client(acc["session_string"])
         await client.connect()
         if not await client.is_user_authorized():
             await thinking.edit_text(

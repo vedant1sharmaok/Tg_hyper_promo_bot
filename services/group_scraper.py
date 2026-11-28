@@ -1,4 +1,5 @@
 import asyncio
+from utils.tg_connect import make_client
 import logging
 from telethon import TelegramClient
 from telethon.sessions import StringSession
@@ -16,7 +17,7 @@ async def search_public_groups(session_str: str, keyword: str) -> list:
     Search Telegram for public groups/channels matching keyword.
     Returns list of dicts: [{name, username, members}, ...]
     """
-    client = TelegramClient(StringSession(session_str), API_ID, API_HASH)
+    client = make_client(session_str)
     await client.connect()
     results = []
     try:
@@ -55,7 +56,7 @@ async def fetch_joined_groups(
 
     Always returns every group the account can see — caller filters by type.
     """
-    client = TelegramClient(StringSession(session_str), API_ID, API_HASH)
+    client = make_client(session_str)
     await client.connect()
     try:
         if not await client.is_user_authorized():
@@ -182,7 +183,7 @@ async def join_groups_with_intervals(
     Join public groups one by one with a delay to avoid flood limits.
     Item 13: delay is now a parameter (custom or default).
     """
-    client = TelegramClient(StringSession(session_str), API_ID, API_HASH)
+    client = make_client(session_str)
     await client.connect()
 
     results = []

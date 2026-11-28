@@ -6,6 +6,7 @@ an admin/member of the source channel. Here the post is read through one of the 
 own linked accounts instead, so the bot needs no permissions anywhere.
 """
 from __future__ import annotations
+from utils.tg_connect import make_client
 
 import asyncio
 import logging
@@ -72,7 +73,7 @@ async def fetch_post(accounts: list[dict], ref: PostRef, with_media: bool = Fals
         if not acc.get("session_string"):
             reasons.append(f"{phone}: no session stored")
             continue
-        client = TelegramClient(StringSession(acc["session_string"]), API_ID, API_HASH)
+        client = make_client(acc["session_string"])
         try:
             await asyncio.wait_for(client.connect(), timeout=30)
             if not await client.is_user_authorized():

@@ -33,7 +33,10 @@ async def get_user_accounts(user_id):
 
 # (kept) original duplicate checker by phone
 async def check_duplicate_account(user_id, phone):
-    account = await accounts_col.find_one({"owner_id": user_id, "phone": phone})
+    # Telegram reports phones as digits only ("9198..."), users type "+9198...": match either spelling.
+    from utils.phone import phone_variants
+    variants = phone_variants(phone) or [phone]
+    account = await accounts_col.find_one({"owner_id": user_id, "phone": {"$in": variants}})
     return bool(account)
 
 # --------- NEW HELPERS (added) ---------

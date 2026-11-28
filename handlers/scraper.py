@@ -1,4 +1,5 @@
 import logging
+from utils.tg_connect import make_client
 import asyncio
 from aiogram import Router, types, F
 from aiogram.filters import Command
@@ -412,7 +413,7 @@ async def _run_autojoin(msg, state: FSMContext, delay: int, requester_id: int):
 
 async def _search_public_groups(session_str: str, keyword: str) -> list:
     from telethon.tl.functions.contacts import SearchRequest
-    client = TelegramClient(StringSession(session_str), API_ID, API_HASH)
+    client = make_client(session_str)
     await client.connect()
     results = []
     try:
@@ -431,7 +432,7 @@ async def _search_public_groups(session_str: str, keyword: str) -> list:
 
 
 async def validate_group_reach(session_str: str, group_username: str) -> bool:
-    client = TelegramClient(StringSession(session_str), API_ID, API_HASH)
+    client = make_client(session_str)
     await client.connect()
     try:
         await client.get_entity(group_username)

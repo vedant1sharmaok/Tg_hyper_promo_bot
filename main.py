@@ -1,11 +1,14 @@
 import logging
 import asyncio
+import html
+import time
 import os
 import sys
 import filelock
 from logging.handlers import TimedRotatingFileHandler
 from fastapi import FastAPI
-from aiogram import Bot, Dispatcher, types, BaseMiddleware
+from aiogram import Bot, Dispatcher, Router, F, types, BaseMiddleware
+from aiogram.fsm.context import FSMContext
 from aiogram.types import BotCommand, Update
 from aiogram.filters import Command
 from aiogram.fsm.storage.memory import MemoryStorage
@@ -132,6 +135,116 @@ dp.include_router(sos_router)
 dp.include_router(profile_router)
 dp.include_router(reseller_router)
 dp.include_router(admin_backup_router)
+
+# ── Nothing may fail silently ────────────────────────────────────────────────
+# 1) a handler that raises used to leave the user with NO reply at all (aiogram only logs it)
+# 2) a button from an old menu / a message for a step that already timed out matched no handler
+#    and also got no reply. Both now answer, so "no response" can no longer hide a problem.
+
+_HARMLESS_ERRORS = (
+    "message is not modified", "query is too old", "query id is invalid", "message to edit not found",
+    "message can't be edited", "bot was blocked", "user is deactivated", "chat not found",
+)
+_HARMLESS_CLASSES = {"TelegramForbiddenError", "TelegramRetryAfter", "TelegramNetworkError", "TelegramServerError"}
+
+
+async def report_unhandled_error(event):
+    exc = getattr(event, "exception", None)
+    text = f"{exc.__class__.__name__}: {exc}"
+    harmless = exc.__class__.__name__ in _HARMLESS_CLASSES or any(h in str(exc).lower() for h in _HARMLESS_ERRORS)
+    if harmless:
+        logger.warning(f"Ignored harmless handler error: {text[:200]}")
+        return True
+    logger.error(f"Unhandled handler error: {text}", exc_info=exc)
+    try:
+        upd = getattr(event, "update", None)
+        cq  = getattr(upd, "callback_query", None)
+        msg = getattr(upd, "message", None)
+        user = cq.from_user if cq else (msg.from_user if msg else None)
+        detail = ""
+        if user and user.id in ADMINS:
+            detail = f"\n<code>{html.escape(text[:300])}</code>"      # technical detail for admins only
+        if cq:
+            await cq.answer("⚠️ Something went wrong. Please try again.", show_alert=True)
+        elif msg:
+            await msg.answer("⚠️ <b>Something went wrong.</b> Please try again, or open /start." + detail)
+    except Exception:
+        pass
+    return True
+
+
+try:
+    dp.errors.register(report_unhandled_error)
+except Exception as _e:                                  # never let the reporter itself block startup
+    logger.warning(f"error reporter not installed: {_e}")
+
+_fallback_router = Router()
+
+
+@_fallback_router.callback_query()
+async def stale_button(call: types.CallbackQuery):
+    try:
+        await call.answer("⌛ This button is no longer active. Please open the menu again with /start.", show_alert=True)
+    except Exception:
+        pass
+
+
+@_fallback_router.message(F.chat.type == "private")
+async def stray_message(msg: types.Message, state: FSMContext):
+    # Only admins are told: they are the ones typing links/IDs into multi-step panels, and a lost step
+    # (bot restarted, 10-minute timeout) otherwise looks exactly like "no response after input".
+    if not msg.from_user or msg.from_user.id not in ADMINS:
+        return
+    if (msg.text or "").startswith("/"):
+        return
+    raw = await state.get_state()
+    if raw:
+        await msg.answer(f"ℹ️ No handler accepted this message in step <code>{html.escape(raw)}</code>. "
+                         "Open /panel and start the action again.")
+    else:
+        await msg.answer("ℹ️ No step is waiting for input right now (it may have timed out, or the bot was "
+                         "restarted). Open /panel and start the action again.")
+
+
+dp.include_router(_fallback_router)        # LAST: only receives what no other router handled
+
+
+# ── Two copies of the bot on one token = "no response after input" ───────────
+# Step state lives in memory. If another copy (old deployment, a laptop, a second host) polls with the same
+# token, Telegram splits the updates between the copies: the button press reaches one, the typed link the other,
+# and the second copy knows nothing about the step. aiogram only LOGS this ("Conflict: terminated by other
+# getUpdates request"), so tell the owner (at most once every 6 hours).
+
+class _ConflictAlert(logging.Handler):
+    _last = -1e9
+
+    def emit(self, record):
+        try:
+            text = record.getMessage()
+            if "Conflict" not in text and "TelegramConflictError" not in text:
+                return
+            now = time.monotonic()
+            if now - _ConflictAlert._last < 6 * 3600 or not ADMINS:
+                return
+            _ConflictAlert._last = now
+            asyncio.get_running_loop().create_task(_send_conflict_alert())
+        except Exception:
+            pass
+
+
+async def _send_conflict_alert():
+    try:
+        await bot.send_message(
+            ADMINS[0],
+            "⚠️ <b>Another copy of this bot is running with the same token.</b>\n\n"
+            "Telegram splits incoming messages between the copies, so multi-step actions (OTP login, "
+            "Bulk Join / Bulk Start, wizards) lose their step and get no reply.\n\n"
+            "Stop the other copy (old deployment, local machine, second host).")
+    except Exception:
+        pass
+
+
+logging.getLogger("aiogram").addHandler(_ConflictAlert())
 logger.info("All routers registered")
 
 try:
@@ -646,7 +759,8 @@ async def run_polling():
     logger.info("Bot polling starting...")
     while True:
         try:
-            await dp.start_polling(bot, allowed_updates=dp.resolve_used_update_types())
+            used = [u for u in dp.resolve_used_update_types() if u != "error"]   # "error" is internal, not an update type
+            await dp.start_polling(bot, allowed_updates=used)
         except Exception as e:
             logger.error(f"Polling crashed: {e}", exc_info=True)
             await asyncio.sleep(5)

@@ -1,4 +1,5 @@
 import asyncio
+from utils.tg_connect import make_client
 import io
 import logging
 import os
@@ -159,7 +160,7 @@ async def dispatch_campaign(campaign):
         if not acc_groups:
             acc_groups = groups
 
-        client = TelegramClient(StringSession(acc["session_string"]), API_ID, API_HASH)
+        client = make_client(acc["session_string"])
         try:
             await client.connect()
             if not await client.is_user_authorized():
@@ -394,7 +395,7 @@ async def _check_free_tier_limit(owner_id: int, campaign: dict, campaign_id) -> 
 async def _watch_for_replies(session_str: str, group, sent_msg_id: int,
                               reply_text: str, campaign_name: str, watch_seconds: int = 1800):
     """Item 5-fix: Watch for OTHER users replying to our sent message, auto-reply to them."""
-    watcher = TelegramClient(StringSession(session_str), API_ID, API_HASH)
+    watcher = make_client(session_str)
     try:
         await watcher.connect()
         if not await watcher.is_user_authorized():

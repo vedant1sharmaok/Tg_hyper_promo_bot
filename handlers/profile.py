@@ -3,6 +3,7 @@ Item 11: User profile/account status page.
 Shows tier, accounts, campaigns, referral stats, points, reseller info.
 """
 import logging
+from utils.tg_connect import make_client
 import datetime
 import os
 import httpx
@@ -274,7 +275,7 @@ async def cb_check_accounts(call: types.CallbackQuery):
     await call.answer("🩺 Checking accounts… this takes a few seconds", show_alert=False)
 
     async def check(acc):
-        client = TelegramClient(StringSession(acc.get("session_string", "")), API_ID, API_HASH)
+        client = make_client(acc.get("session_string", ""))
         try:
             await asyncio.wait_for(client.connect(), timeout=25)
             ok = await client.is_user_authorized()

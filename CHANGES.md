@@ -121,3 +121,34 @@ Brand renamed to **Falcron Ads**.
 - **Dashboard**: removed the 👇 after "Choose an option below".
 - **Force-join page** now says "Step 1 of 3" and tells the user that Terms & Privacy come next (flow: force join → Terms & Privacy → Dashboard page).
 - Tests: `tests/test_campaign_emoji.py`.
+
+---
+# Fix round — OTP login, international numbers, admin Bulk Join / Bulk Start
+
+**OTP login (`handlers/account.py`, new `utils/phone.py`, new `utils/tg_connect.py`)**
+- Phone numbers were sent to Telegram exactly as typed. They are now cleaned and validated first: spaces / dashes / brackets,
+  `00` prefix, `+44 (0) …`, Arabic-Indic and full-width digits, invisible direction marks from copy-paste, 7–15 digits, clear
+  error text when the country code is missing or the number is too short/long. Nothing is sent to Telegram for a bad number.
+- The login no longer pins every new login to one hard-coded DC5 IP. That IP was also stored inside each session string created
+  that way. New logins use Telethon's normal start (Telegram redirects to the right DC); old sessions that carry the pinned IP
+  are repointed **in memory only** (`utils/tg_connect.build_session`); nothing in the database is rewritten.
+  All stored-session connections now go through `make_client` / `build_session`.
+- Code length comes from Telegram (`sent.type.length`, 5 or 6) instead of a fixed 5.
+- The message now says WHERE the code went (Telegram app chat "Telegram" vs SMS vs call). New buttons: **📨 Resend code**
+  (next delivery method) and **❌ Cancel**.
+- Wrong code no longer ends the whole login: Telethon error text never contains `PHONE_CODE_INVALID`, so the old string
+  matching fell through to "Login failed". Errors are matched by class name now (invalid / expired / 2FA / wrong password).
+- Sending the number twice while the first request runs can no longer request two codes (the 2nd would kill the 1st).
+- Timeouts / Telegram errors are explained in plain words (never an empty "Error:"). `check_duplicate_account` matches `+91…` and `91…`.
+- Abandoned logins no longer keep a Telegram connection open. 2FA password message is deleted. New admin command **/tgcheck**
+  (can this server open TCP 443 to each Telegram DC, and to the old pinned IP?).
+
+**Admin Bulk Join / Bulk Start (`handlers/admin_panel.py`) + `main.py`**
+- Any failure while handling the admin's input is now shown to the admin instead of silence; the database read is bounded (25 s);
+  imports inside the background job can no longer kill it silently; connect timeouts are reported as "cannot reach Telegram".
+- `main.py`: global error reporter (users get "Something went wrong", admins also get the technical line) and a last-resort router:
+  an old/expired button now answers instead of spinning, and an admin message that matched no step says which step (or none) is active.
+
+**Tests:** `tests/test_phone.py`, `tests/test_tg_connect.py`.
+- `main.py` also tells the owner (once per 6 h) when aiogram logs a polling **Conflict** = a second copy of the bot is running on the same
+  token. Step state is kept in memory, so with two copies the button press and the typed input land on different copies -> "no response".

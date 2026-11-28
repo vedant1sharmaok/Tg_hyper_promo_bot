@@ -21,6 +21,7 @@ Safety rails (so accounts don't get limited by Telegram):
   • dead sessions are marked inactive and disconnected
 """
 from __future__ import annotations
+from utils.tg_connect import build_session
 
 import asyncio
 import logging
@@ -168,7 +169,7 @@ class AutoDMManager:
         async with self._lock:
             if key in self._clients:
                 return
-            client = TelegramClient(StringSession(acc["session_string"]), API_ID, API_HASH)
+            client = TelegramClient(build_session(acc["session_string"]), API_ID, API_HASH)
             try:
                 await asyncio.wait_for(client.connect(), timeout=30)
                 if not await client.is_user_authorized():
